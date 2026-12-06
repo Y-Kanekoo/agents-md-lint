@@ -285,49 +285,7 @@ def lint(
         lines = path.read_text(encoding="utf-8").splitlines()
         contents[path] = lines
         base = context_dir(path, base_root)
-        if path.name == "SKILL.md":
-            metadata: dict[str, str] = {}
-            end = (
-                next((i for i in range(1, len(lines)) if lines[i] == "---"), None)
-                if lines and lines[0] == "---"
-                else None
-            )
-            if end is not None:
-                for index, line in enumerate(lines[1:end], 2):
-                    match = re.match(r"^(name|description):\s*(.*?)\s*$", line)
-                    if match:
-                        value = match[2].strip("\"'")
-                        if value in ("|", ">", "|-", ">-"):
-                            following = lines[index:end]
-                            value = " ".join(
-                                s.strip() for s in following if s.startswith((" ", "\t"))
-                            )
-                        metadata[match[1]] = value
-                        if match[1] == "name" and value != path.parent.name:
-                            emit(
-                                "K002",
-                                path,
-                                index,
-                                f"name={value} とディレクトリ名が異なります",
-                                "name をディレクトリ名に合わせてください",
-                            )
-                        if match[1] == "description" and not 10 <= len(value) <= 1024:
-                            emit(
-                                "K003",
-                                path,
-                                index,
-                                "description は10〜1024文字が目安です",
-                                "説明の長さを調整してください",
-                            )
-            for key in ("name", "description"):
-                if not metadata.get(key):
-                    emit(
-                        "K001",
-                        path,
-                        1,
-                        f"フロントマターに {key} が必要です",
-                        "先頭の --- 内に文字列を記載してください",
-                    )
+        _check_skill_frontmatter(path, lines, emit)
         fenced = False
         tree_stack: list[tuple[int, str]] = []
         for number, line in enumerate(lines, 1):
@@ -494,3 +452,55 @@ def _check_cross_file(
                 "適用対象を明示するか指示を統一してください",
                 "warning" if parent_child else None,
             )
+
+
+def _check_skill_frontmatter(
+    path: Path,
+    lines: list[str],
+    emit: Callable[[str, Path, int, str, str, str | None], None],
+) -> None:
+    """SKILL.md のフロントマター（K001〜K003）を検査する。"""
+    if path.name == "SKILL.md":
+        metadata: dict[str, str] = {}
+        end = (
+            next((i for i in range(1, len(lines)) if lines[i] == "---"), None)
+            if lines and lines[0] == "---"
+            else None
+        )
+        if end is not None:
+            for index, line in enumerate(lines[1:end], 2):
+                match = re.match(r"^(name|description):\s*(.*?)\s*$", line)
+                if match:
+                    value = match[2].strip("\"'")
+                    if value in ("|", ">", "|-", ">-"):
+                        following = lines[index:end]
+                        value = " ".join(s.strip() for s in following if s.startswith((" ", "\t")))
+                    metadata[match[1]] = value
+                    if match[1] == "name" and value != path.parent.name:
+                        emit(
+                            "K002",
+                            path,
+                            index,
+                            f"name={value} とディレクトリ名が異なります",
+                            "name をディレクトリ名に合わせてください",
+                            None,
+                        )
+                    if match[1] == "description" and not 10 <= len(value) <= 1024:
+                        emit(
+                            "K003",
+                            path,
+                            index,
+                            "description は10〜1024文字が目安です",
+                            "説明の長さを調整してください",
+                            None,
+                        )
+        for key in ("name", "description"):
+            if not metadata.get(key):
+                emit(
+                    "K001",
+                    path,
+                    1,
+                    f"フロントマターに {key} が必要です",
+                    "先頭の --- 内に文字列を記載してください",
+                    None,
+                )
