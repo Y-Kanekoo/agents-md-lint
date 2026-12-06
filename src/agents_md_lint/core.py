@@ -7,6 +7,7 @@ import json
 import os
 import re
 import tomllib
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from datetime import date
 from pathlib import Path
@@ -437,6 +438,16 @@ def lint(
                             f"{framework} に対応する設定が見つかりません",
                             "設定ファイルまたは依存宣言を確認してください",
                         )
+    _check_cross_file(instructions, base_root, emit)
+    return sorted(findings, key=lambda item: (item.file, item.line, item.rule_id, item.message))
+
+
+def _check_cross_file(
+    instructions: list[Instruction],
+    base_root: Path,
+    emit: Callable[[str, Path, int, str, str, str | None], None],
+) -> None:
+    """ファイル横断の検査（D001、指示の衝突 C001〜C004）を行う。"""
     for index, current in enumerate(instructions):
         if current.kind == "manager":
             base = context_dir(current.path, base_root)
@@ -452,6 +463,7 @@ def lint(
                     current.line,
                     f"指定 {current.value} とロックファイル {', '.join(sorted(actual))} が一致しません",
                     "指定とロックファイルを統一してください",
+                    None,
                 )
         for previous in instructions[:index]:
             if (current.kind, current.subject) != (
@@ -482,4 +494,3 @@ def lint(
                 "適用対象を明示するか指示を統一してください",
                 "warning" if parent_child else None,
             )
-    return sorted(findings, key=lambda item: (item.file, item.line, item.rule_id, item.message))
