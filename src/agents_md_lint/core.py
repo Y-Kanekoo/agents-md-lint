@@ -297,58 +297,10 @@ def lint(
                 continue
             if not fenced:
                 instructions.extend(extract(path, number, line))
-            for token in config.deprecated_terms:
-                if token.casefold() in line.casefold():
-                    emit(
-                        "S004",
-                        path,
-                        number,
-                        f"非推奨語「{token}」があります",
-                        "現在有効な表現に更新してください",
-                    )
-            for match in re.finditer(r"\b(\d{4})[-/](\d{2})[-/](\d{2})\b", line):
-                try:
-                    recorded = date(*map(int, match.groups()))
-                except ValueError:
-                    continue
-                if (today - recorded).days > max_age_days:
-                    emit(
-                        "S003",
-                        path,
-                        number,
-                        f"日付 {match[0]} が{max_age_days}日より古いです",
-                        "内容を再確認して日付を更新してください",
-                    )
-            for match in COMMAND.finditer(line):
-                if not command_exists(base, match[1], match[2]):
-                    emit(
-                        "S002",
-                        path,
-                        number,
-                        f"{match[0]} の定義が見つかりません",
-                        "スクリプト・依存宣言・ターゲットを確認してください",
-                    )
-            paths = re.findall(r"\[[^\]]*\]\(([^)#]+)(?:#[^)]*)?\)", line)
-            paths += [
-                s
-                for s in re.findall(r"`([^`]+)`", line)
-                if re.fullmatch(r"(?:\.{0,2}/)?[\w.@/-]+(?:\.[\w-]+|/)", s)
-            ]
-            for reference in dict.fromkeys(paths):
-                if (
-                    "://" in reference
-                    or reference.startswith(("#", "/", "~"))
-                    or any(c in reference for c in "*{}<>")
-                ):
-                    continue
-                if not (path.parent / reference).exists() and not (base / reference).exists():
-                    emit(
-                        "S001",
-                        path,
-                        number,
-                        f"参照先 {reference} が存在しません",
-                        "指示書からの相対パスを修正するか参照先を用意してください",
-                    )
+            _check_deprecated_terms(path, number, line, config.deprecated_terms, emit)
+            _check_stale_dates(path, number, line, today, max_age_days, emit)
+            _check_commands(path, number, line, base, emit)
+            _check_references(path, number, line, base, emit)
             tree = re.match(r"^([ │]*)(?:├──|└──|\+--|\|--)\s+([\w.-]+)/", line)
             if tree:
                 depth = len(tree[1])
@@ -356,48 +308,165 @@ def lint(
                     tree_stack.pop()
                 relative = Path(*(name for _, name in tree_stack), tree[2])
                 tree_stack.append((depth, tree[2]))
-                if not (base / relative).is_dir():
-                    emit(
-                        "D003",
-                        path,
-                        number,
-                        f"構成表の {relative} が存在しません",
-                        "構成表を現在のディレクトリに合わせてください",
-                    )
-            for framework, markers in {
-                "pytest": ("pyproject.toml", "pytest.ini", "setup.cfg"),
-                "jest": ("package.json", "jest.config.js", "jest.config.ts"),
-                "vitest": ("package.json", "vitest.config.ts", "vite.config.ts"),
-                "TypeScript": ("tsconfig.json",),
-                "Python": ("pyproject.toml", "setup.py", "requirements.txt"),
-                "JavaScript": ("package.json",),
-            }.items():
-                if (
-                    not fenced
-                    and re.search(
-                        rf"(?<![A-Za-z0-9_-]){framework}(?![A-Za-z0-9_-])", line, re.IGNORECASE
-                    )
-                    and re.search(r"使用|使う|use\b|must", line, re.IGNORECASE)
-                ):
-                    present = any(
-                        (base / marker).exists()
-                        and (
-                            marker not in {"package.json", "pyproject.toml", "setup.cfg"}
-                            or framework.lower()
-                            in (base / marker).read_text(encoding="utf-8").lower()
-                        )
-                        for marker in markers
-                    )
-                    if not present:
-                        emit(
-                            "D002",
-                            path,
-                            number,
-                            f"{framework} に対応する設定が見つかりません",
-                            "設定ファイルまたは依存宣言を確認してください",
-                        )
+                _check_tree_directory(path, number, base, relative, emit)
+            if not fenced:
+                _check_frameworks(path, number, line, base, emit)
     _check_cross_file(instructions, base_root, emit)
     return sorted(findings, key=lambda item: (item.file, item.line, item.rule_id, item.message))
+
+
+def _check_deprecated_terms(
+    path: Path,
+    number: int,
+    line: str,
+    deprecated_terms: list[str],
+    emit: Callable[[str, Path, int, str, str, str | None], None],
+) -> None:
+    """非推奨語（S004）を検査する。"""
+    for token in deprecated_terms:
+        if token.casefold() in line.casefold():
+            emit(
+                "S004",
+                path,
+                number,
+                f"非推奨語「{token}」があります",
+                "現在有効な表現に更新してください",
+                None,
+            )
+
+
+def _check_stale_dates(
+    path: Path,
+    number: int,
+    line: str,
+    today: date,
+    max_age_days: int,
+    emit: Callable[[str, Path, int, str, str, str | None], None],
+) -> None:
+    """日付の鮮度（S003）を検査する。"""
+    for match in re.finditer(r"\b(\d{4})[-/](\d{2})[-/](\d{2})\b", line):
+        try:
+            recorded = date(*map(int, match.groups()))
+        except ValueError:
+            continue
+        if (today - recorded).days > max_age_days:
+            emit(
+                "S003",
+                path,
+                number,
+                f"日付 {match[0]} が{max_age_days}日より古いです",
+                "内容を再確認して日付を更新してください",
+                None,
+            )
+
+
+def _check_commands(
+    path: Path,
+    number: int,
+    line: str,
+    base: Path,
+    emit: Callable[[str, Path, int, str, str, str | None], None],
+) -> None:
+    """コマンドの定義（S002）を検査する。"""
+    for match in COMMAND.finditer(line):
+        if not command_exists(base, match[1], match[2]):
+            emit(
+                "S002",
+                path,
+                number,
+                f"{match[0]} の定義が見つかりません",
+                "スクリプト・依存宣言・ターゲットを確認してください",
+                None,
+            )
+
+
+def _check_references(
+    path: Path,
+    number: int,
+    line: str,
+    base: Path,
+    emit: Callable[[str, Path, int, str, str, str | None], None],
+) -> None:
+    """参照パスの存在（S001）を検査する。"""
+    paths = re.findall(r"\[[^\]]*\]\(([^)#]+)(?:#[^)]*)?\)", line)
+    paths += [
+        s
+        for s in re.findall(r"`([^`]+)`", line)
+        if re.fullmatch(r"(?:\.{0,2}/)?[\w.@/-]+(?:\.[\w-]+|/)", s)
+    ]
+    for reference in dict.fromkeys(paths):
+        if (
+            "://" in reference
+            or reference.startswith(("#", "/", "~"))
+            or any(c in reference for c in "*{}<>")
+        ):
+            continue
+        if not (path.parent / reference).exists() and not (base / reference).exists():
+            emit(
+                "S001",
+                path,
+                number,
+                f"参照先 {reference} が存在しません",
+                "指示書からの相対パスを修正するか参照先を用意してください",
+                None,
+            )
+
+
+def _check_tree_directory(
+    path: Path,
+    number: int,
+    base: Path,
+    relative: Path,
+    emit: Callable[[str, Path, int, str, str, str | None], None],
+) -> None:
+    """構成表のディレクトリの存在（D003）を検査する。"""
+    if not (base / relative).is_dir():
+        emit(
+            "D003",
+            path,
+            number,
+            f"構成表の {relative} が存在しません",
+            "構成表を現在のディレクトリに合わせてください",
+            None,
+        )
+
+
+def _check_frameworks(
+    path: Path,
+    number: int,
+    line: str,
+    base: Path,
+    emit: Callable[[str, Path, int, str, str, str | None], None],
+) -> None:
+    """フレームワーク・言語の設定（D002）を検査する。"""
+    for framework, markers in {
+        "pytest": ("pyproject.toml", "pytest.ini", "setup.cfg"),
+        "jest": ("package.json", "jest.config.js", "jest.config.ts"),
+        "vitest": ("package.json", "vitest.config.ts", "vite.config.ts"),
+        "TypeScript": ("tsconfig.json",),
+        "Python": ("pyproject.toml", "setup.py", "requirements.txt"),
+        "JavaScript": ("package.json",),
+    }.items():
+        if re.search(
+            rf"(?<![A-Za-z0-9_-]){framework}(?![A-Za-z0-9_-])", line, re.IGNORECASE
+        ) and re.search(r"使用|使う|use\b|must", line, re.IGNORECASE):
+            present = any(
+                (base / marker).exists()
+                and (
+                    marker not in {"package.json", "pyproject.toml", "setup.cfg"}
+                    or framework.lower() in (base / marker).read_text(encoding="utf-8").lower()
+                )
+                for marker in markers
+            )
+            if not present:
+                emit(
+                    "D002",
+                    path,
+                    number,
+                    f"{framework} に対応する設定が見つかりません",
+                    "設定ファイルまたは依存宣言を確認してください",
+                    None,
+                )
 
 
 def _check_cross_file(
