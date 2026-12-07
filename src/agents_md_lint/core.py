@@ -9,7 +9,7 @@ import re
 import tomllib
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 RULES = {
@@ -253,7 +253,7 @@ def lint(
     config = config or Config()
     root = root.resolve()
     base_root = root.parent if root.is_file() else root
-    today = today or date.today()
+    today = today or datetime.now(tz=UTC).astimezone().date()
     findings: list[Finding] = []
     instructions: list[Instruction] = []
     contents: dict[Path, list[str]] = {}
