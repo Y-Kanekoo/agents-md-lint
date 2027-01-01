@@ -113,6 +113,8 @@ def test_common_english_is_accepted(tmp_path: Path, text: str) -> None:
         ("Use npm and uv.\nUse pnpm.", "C002"),
         ("Use pnpm.\nRun `npm install -D some-cli`.", "C002"),
         ("Use pnpm or yarn with uv.\nUse poetry.", "C002"),
+        ("Use pnpm, not `npm install` or `yarn add`.\nUse yarn.", "C002"),
+        ("`npm run build` ではなく `pnpm run build` を使用。\nnpmを使用。", "C002"),
         ("Respond in Japanese\nRespond in English", "C003"),
         ("Run tests with `npm test`.\nRun tests with `vitest`.", "C004"),
         ("must deploy\nnever deploy", "C001"),
@@ -323,6 +325,16 @@ def test_wrapper_and_its_runner_are_the_same(
     text = f"Run tests with `{command}`.\nRun tests with `python -m unittest`.\n"
     (tmp_path / "AGENTS.md").write_text(text, encoding="utf-8")
     assert conflicts(tmp_path, "C004") == ["error"]
+
+
+@pytest.mark.parametrize(
+    "line", ["Use uv, not `npm install` or `yarn add`.", "`npm run build` ではなく uv を使用。"]
+)
+def test_rejected_command_is_not_a_specified_manager(tmp_path: Path, line: str) -> None:
+    (tmp_path / "pnpm-lock.yaml").write_text("", encoding="utf-8")
+    (tmp_path / "AGENTS.md").write_text(f"{line}\nUse pnpm.\n", encoding="utf-8")
+    assert not conflicts(tmp_path, "D001")
+    assert not conflicts(tmp_path, "C002")
 
 
 @pytest.mark.parametrize(

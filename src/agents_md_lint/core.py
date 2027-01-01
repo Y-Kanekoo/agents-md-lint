@@ -95,10 +95,12 @@ NEGATIVE = re.compile(
     re.IGNORECASE,
 )
 # 「Use pnpm, not npm」の not 以降のように、比較のために挙げられた語を取り除く。
+# `npm install` のように空白を含むコマンドは、バッククォートの範囲全体を1つと数える。
+_CONTRAST_ITEM = r"(?:`[^`]+`|[\w-]+)"
 CONTRAST = re.compile(
     r"\b(?:not|instead of|rather than|over)\s+(?:using\s+|use\s+)?"
-    r"`?[\w-]+`?(?:(?:\s*,\s*(?:or\s+|and\s+)?|\s+or\s+|\s+and\s+)`?[\w-]+`?)*|"
-    r"(?<![\w-])`?[\w-]+`?\s*(?:ではなく|でなく|じゃなく|の代わりに)",
+    rf"{_CONTRAST_ITEM}(?:(?:\s*,\s*(?:or\s+|and\s+)?|\s+or\s+|\s+and\s+){_CONTRAST_ITEM})*|"
+    r"(?:`[^`]+`|(?<![\w-])[\w-]+)\s*(?:ではなく|でなく|じゃなく|の代わりに)",
     re.IGNORECASE | re.ASCII,
 )
 # 「pnpm or yarn」「npm、yarn、または pnpm」のように、選択肢として並べられたマネージャ。
