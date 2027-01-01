@@ -26,6 +26,15 @@ from agents_md_lint.catalog import (
     render,
     validate_lang,
 )
+from agents_md_lint.testing import (
+    CODE_SPAN,
+    EMPHASIS,
+    RUNNERS,
+    UNKNOWN,
+    calls,
+    find_commands,
+    parse_tool,
+)
 
 Emit = Callable[[str, Path, int, dict[str, object], Severity | None], None]
 # 互換のため残す。説明は既定の言語。
@@ -103,9 +112,13 @@ CHOICE = re.compile(
     rf"{_CHOICE_ITEM}\s*,?\s*(?:\bor|または|もしくは)\s*$",
     re.IGNORECASE | re.ASCII,
 )
-CODE_SPAN = re.compile(r"`([^`]+)`")
-# Do **not** use のような強調の記号。文面を調べる前に取り除く。
-EMPHASIS = re.compile(r"\*+|\b_|_\b")
+# テストの道具のうち、定義の中で別の道具を呼び出せるもの。
+TEST_DEFINITIONS = {
+    "just": "justfile",
+    "make": "Makefile",
+    "nox": "noxfile.py",
+    "tox": "tox.ini",
+}
 
 
 @dataclass(frozen=True)
@@ -156,6 +169,8 @@ class Instruction:
     kind: str
     subject: str
     value: str
+    # テストの実行方法だと文中に書かれているか。コマンドの形だけから判断した場合は False。
+    explicit: bool = True
 
 
 def read_mapping(path: Path) -> dict[str, object]:
@@ -290,7 +305,7 @@ def _specified_managers(line: str) -> list[str]:
     ]
 
 
-def extract(path: Path, number: int, line: str) -> list[Instruction]:
+def extract(path: Path, number: int, line: str, section: str = "") -> list[Instruction]:
     result = []
 
     def add(kind: str, subject: str, value: str) -> None:
@@ -329,8 +344,8 @@ def extract(path: Path, number: int, line: str) -> list[Instruction]:
             "ja" if re.search(r"日本語|Japanese", language[0], re.IGNORECASE) else "en",
         )
     if re.search(r"テスト|\btest", line, re.IGNORECASE) and directive and not negative:
-        for command in re.findall(r"`([^`]+)`", line):
-            add("test", "テスト", command.strip())
+        for scope, command, explicit in find_commands(line, section):
+            result.append(Instruction(path, number, "test", scope, command, explicit))
     required = re.search(r"(?:必ず\s*|(?:always|must)\s+)(.+?)[。.!]?$", line, re.IGNORECASE)
     forbidden = re.search(r"(?:never|do not|must not)\s+(.+?)[。.!]?$", line, re.IGNORECASE)
     japanese = re.search(r"^\s*(?:[-*]\s*)?(.+?)\s*(?:は禁止|を禁止|禁止)[。.]?$", line)
@@ -393,6 +408,7 @@ def lint(
         contents[path] = lines
         base = context_dir(path, base_root)
         _check_skill_frontmatter(path, lines, emit)
+        headings: list[str] = []
         fenced = False
         tree_stack: list[tuple[int, str]] = []
         for number, line in enumerate(lines, 1):
@@ -402,8 +418,11 @@ def lint(
                 continue
             if DISABLE_COMMENT in line:
                 continue
+            heading = re.match(r"(#{1,6})\s+(.*)", line)
+            if heading and not fenced:
+                headings = [*headings[: len(heading[1]) - 1], heading[2]]
             if not fenced:
-                instructions.extend(extract(path, number, line))
+                instructions.extend(extract(path, number, line, " ".join(headings)))
             _check_deprecated_terms(path, number, line, config.deprecated_terms, emit)
             _check_stale_dates(path, number, line, today, max_age_days, emit)
             _check_commands(path, number, line, fenced, base, emit)
@@ -550,6 +569,33 @@ def _display(instruction: Instruction) -> str | Text:
     return REQUIRED if instruction.value == "required" else FORBIDDEN
 
 
+def _test_definition(base: Path, tool: str) -> str:
+    """別の道具を呼び出す入口（npm test や make test など）の定義。"""
+    name, _, target = tool.partition(" ")
+    if RUNNERS.get(name) == "script":
+        scripts = read_mapping(base / "package.json").get("scripts", {})
+        return str(scripts.get(target, "")) if isinstance(scripts, dict) else ""
+    path = base / TEST_DEFINITIONS.get(name, name)
+    return path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
+
+
+def _is_same_test(previous: Instruction, current: Instruction, base_root: Path) -> bool:
+    """2つのテストコマンドが両立するか。矛盾だと言い切れない場合も True を返す。"""
+    (first, first_role), (second, second_role) = map(parse_tool, (previous.value, current.value))
+    if first == second:
+        return True
+    if (first_role == UNKNOWN) != (second_role == UNKNOWN):
+        return True
+    replaceable = first_role != "" and first_role == second_role
+    if not (previous.explicit and current.explicit) and not replaceable:
+        return True
+    # npm test が内部で vitest を実行するなら、どちらの書き方でも同じ。
+    return any(
+        calls(_test_definition(context_dir(path, base_root), tool), other)
+        for path, tool, other in ((previous.path, first, second), (current.path, second, first))
+    )
+
+
 def _check_cross_file(
     instructions: list[Instruction],
     base_root: Path,
@@ -577,6 +623,8 @@ def _check_cross_file(
                 previous.kind,
                 previous.subject,
             ) or current.value == previous.value:
+                continue
+            if current.kind == "test" and _is_same_test(previous, current, base_root):
                 continue
             # 別々の SKILL は独立した作業指示として扱う。
             if current.path != previous.path and "SKILL.md" in {
