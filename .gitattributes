@@ -1,0 +1,4 @@
+# Windows でチェックアウトしても、バイト単位で比べる期待値とシェルスクリプトを LF のまま保つ。
+* text=auto
+tests/golden/** text eol=lf
+*.sh text eol=lf

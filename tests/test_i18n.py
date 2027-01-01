@@ -17,7 +17,7 @@ import pytest
 import yaml
 
 import agents_md_lint
-from agents_md_lint import CONFIG_FILE, TOOL_NAME, __version__
+from agents_md_lint import CONFIG_FILE, REPOSITORY_URI, TOOL_NAME, __version__
 from agents_md_lint.catalog import (
     CATALOG,
     DEFAULT_LANG,
@@ -278,6 +278,12 @@ def test_names_are_consistent() -> None:
     package = agents_md_lint.__name__
     assert (project["name"], project["version"]) == (TOOL_NAME, __version__)
     assert project["scripts"] == {TOOL_NAME: f"{package}.cli:main"}
+    assert project["urls"] == {
+        "Homepage": REPOSITORY_URI,
+        "Repository": REPOSITORY_URI,
+        "Issues": f"{REPOSITORY_URI}/issues",
+        "Changelog": f"{REPOSITORY_URI}/blob/main/CHANGELOG.md",
+    }
     action = (REPOSITORY / "action.yml").read_text(encoding="utf-8")
     assert f" -m {package} " in action
     assert f":-{TOOL_NAME}.sarif}}" in action and CONFIG_FILE in action
