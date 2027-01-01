@@ -4,6 +4,23 @@ AIエージェント向け指示書の矛盾・陳腐化・リポジトリ実態
 
 A small, offline, heuristic linter for AGENTS.md, CLAUDE.md and SKILL.md. It checks conflicting instructions, stale references and repository drift. Python 3.11+; no runtime dependencies.
 
+**[English quick start](#english-quick-start)** ・ **[日本語](#インストール)**
+
+## English quick start
+
+Coding agents follow AGENTS.md, CLAUDE.md and SKILL.md literally. When those files say "use npm" in one place and "use pnpm" in another, or point at a file that was deleted, the agent acts on wrong instructions. agents-md-lint finds such problems without an LLM, an API key or network access while linting.
+
+```sh
+uv tool install git+https://github.com/Y-Kanekoo/agents-md-lint
+agents-md-lint .                                  # human-readable text
+agents-md-lint . --format json                    # array of findings
+agents-md-lint . --format sarif > results.sarif   # SARIF 2.1.0
+```
+
+> Install from this repository. The `agents-md-lint` package on PyPI and the action of the same name on GitHub Marketplace are unrelated projects by other authors.
+
+Exit codes are **0** (no errors; warnings allowed), **1** (at least one error) and **2** (invalid arguments, configuration or unreadable input). Findings are currently written in Japanese; rule descriptions in SARIF are in Japanese and English. See [GitHub Action and SARIF](#github-action--sarif) for CI, and the [rule table](#ルール) for rule IDs.
+
 ## インストール
 
 Python 3.11以上と uv が必要です。
@@ -11,6 +28,8 @@ Python 3.11以上と uv が必要です。
 ```sh
 uv tool install git+https://github.com/Y-Kanekoo/agents-md-lint
 ```
+
+PyPI の `agents-md-lint` と GitHub Marketplace の同名 action は、別の作者による無関係のプロジェクトです。このリポジトリから直接インストールしてください。
 
 ソースから実行する場合:
 
@@ -22,7 +41,7 @@ uv run agents-md-lint .
 ## 使い方
 
 ```sh
-agents-md-lint [PATH] [--format text|json] [--max-age-days N] [--config .agents-md-lint.toml]
+agents-md-lint [PATH] [--format text|json|sarif] [--max-age-days N] [--config .agents-md-lint.toml]
 agents-md-lint ./my-repo --format json --max-age-days 180
 agents-md-lint ./my-repo/AGENTS.md
 ```
@@ -31,7 +50,63 @@ PATH の既定値はカレントディレクトリです。ディレクトリ内
 
 終了コードは **0: errorなし（warningのみを含む）／1: errorあり／2: 引数・設定・読み取りエラー**。指示書に記載されたコマンドを実行することはありません。
 
-テキスト出力は日本語です。JSON は指摘の配列で、各要素に `rule_id`、`severity`、`file`（検査対象からの相対パス）、`line`（1始まり）、`message`、`hint` を持ちます。実行エラー時のJSONは `{"error": "説明"}` です。
+テキスト出力は日本語です。JSON は指摘の配列で、各要素に `rule_id`、`severity`、`file`（検査対象からの相対パス）、`line`（1始まり）、`message`、`hint` を持ちます。実行エラー時のJSONは `{"error": "説明"}` です。SARIF は次の節を参照してください。
+
+## GitHub Action / SARIF
+
+このリポジトリは composite action としても使えます。次の例は、指摘をジョブのログに表示し、GitHub Code Scanning にも登録します。
+
+This repository is also a composite action. The workflow below prints findings in the job log and uploads them to GitHub Code Scanning.
+
+```yaml
+name: agents-md-lint
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+  security-events: write # SARIF のアップロード / SARIF upload
+  actions: read # 非公開リポジトリのみ必要 / private repositories only
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - id: lint
+        # リリースタグはまだありません。コミット SHA への固定を推奨します。
+        # No release tag exists yet. Pinning to a commit SHA is recommended.
+        uses: Y-Kanekoo/agents-md-lint@main
+        with:
+          sarif-file: agents-md-lint.sarif
+      - if: ${{ !cancelled() && steps.lint.outputs.sarif-path != '' }}
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: ${{ steps.lint.outputs.sarif-path }}
+          category: agents-md-lint
+```
+
+非公開リポジトリの Code Scanning には GitHub Code Security が必要です。使えない場合は `sarif-file` とアップロードの step を省くと、ログと終了コードだけで運用できます。
+
+Code Scanning on private repositories requires GitHub Code Security. Without it, drop `sarif-file` and the upload step; the log and exit code still work.
+
+| Input | 既定値 / Default | 説明 / Description |
+| --- | --- | --- |
+| `path` | `.` | 検査対象 / File or directory to lint |
+| `format` | `text` | ログの形式 `text`・`json`・`sarif`。`sarif` はファイルだけに出力 / Log format; `sarif` writes only the file |
+| `max-age-days` | `365` | 日付の経過日数の上限 / Maximum age of dates |
+| `config` | （空 / empty） | 設定ファイル。空なら検査対象の `.agents-md-lint.toml` / Config file |
+| `sarif-file` | （空 / empty） | SARIF の出力先。空なら `format: sarif` のときだけ `agents-md-lint.sarif` に出力 / SARIF destination |
+| `fail-on-error` | `true` | error の指摘で step を失敗させる。実行エラー（2）は常に失敗 / Fail on error findings; execution errors always fail |
+
+| Output | 説明 / Description |
+| --- | --- |
+| `exit-code` | 検査の終了コード `0`・`1`・`2` / Linter exit code |
+| `sarif-path` | 出力した SARIF のパス。なければ空 / SARIF path, or empty |
+
+CLI の `--format sarif` は SARIF 2.1.0 を標準出力へ書きます。severity の `error`・`warning` はそのまま `level` になります。ファイルのパスは実行したディレクトリからの相対パスなので、**リポジトリのルートで実行**してください（検査対象が実行場所の外にある場合だけ、検査対象からの相対パスになります）。指摘がなければ `results` は空の配列です。実行エラーでは SARIF を出力せず、標準エラーに理由を表示して終了コード2を返します。
+
+`--format sarif` writes SARIF 2.1.0 to stdout and maps `error` and `warning` directly to `level`. Paths are relative to the current directory, so **run it from the repository root**. With no findings, `results` is an empty array. On execution errors nothing is written to stdout and the exit code is 2.
 
 ## ルール
 
