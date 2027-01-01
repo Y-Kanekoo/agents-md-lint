@@ -87,7 +87,7 @@ def test_result_maps_rule_severity_and_location(
     workspace: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     write(workspace, "AGENTS.md", f"{CONFLICT}`絵😀` `absent.md`\n")
-    data = sarif(capsys, code=1)
+    data = sarif(capsys, "--lang", "ja", code=1)
     rules = data["runs"][0]["tool"]["driver"]["rules"]
     conflict, missing = data["runs"][0]["results"]
     assert (conflict["ruleId"], conflict["level"]) == ("C001", "error")
@@ -214,7 +214,7 @@ def test_uri_is_percent_encoded_and_output_is_ascii(
 
 
 def test_execution_error_writes_no_sarif(capsys: pytest.CaptureFixture[str]) -> None:
-    assert main(["missing", "--format", "sarif"]) == 2
+    assert main(["missing", "--format", "sarif", "--lang", "ja"]) == 2
     captured = capsys.readouterr()
     assert captured.out == ""
     assert "実行できません" in captured.err

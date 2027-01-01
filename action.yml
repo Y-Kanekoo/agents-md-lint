@@ -64,7 +64,7 @@ runs:
         LINT_FAIL_ON_ERROR: ${{ inputs.fail-on-error }}
       run: |
         run_lint() {
-          local args=("--format=$1" "--max-age-days=$LINT_MAX_AGE_DAYS")
+          local args=("--format=$1" "--max-age-days=$LINT_MAX_AGE_DAYS" "--lang=ja")
           if [ -n "$LINT_CONFIG" ]; then args+=("--config=$LINT_CONFIG"); fi
           # -P で、検査対象のリポジトリにある同名モジュールの読み込みを防ぐ。
           PYTHONPATH="$LINT_SOURCE" PYTHONUTF8=1 "$LINT_PYTHON" -P -m agents_md_lint "${args[@]}" -- "$LINT_PATH"
