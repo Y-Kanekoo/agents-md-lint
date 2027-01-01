@@ -11,11 +11,11 @@ jobs:
   typecheck:
     kind: typecheck
     stage: static
-    run: "uv run --locked mypy"
+    run: "uv run --locked mypy --strict src"
   secrets:
     kind: lint
     stage: static
-    run: "uv run --locked python scripts/scan_secrets.py"
+    run: "uv run --locked python scripts/scan_secrets.py ."
   unit:
     kind: test
     stage: unit
@@ -29,5 +29,5 @@ jobs:
     stage: e2e
     run: "npx playwright test --grep @smoke"
     skip: true
-    skip_reason: "Playwright 設定がない（UI がある場合は --extras e2e で雛形を追加）"
+    skip_reason: "CLI / GitHub Action のためブラウザ UI・Playwright 対象がない"
 include_auto: false
