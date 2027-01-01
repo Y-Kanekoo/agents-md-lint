@@ -370,6 +370,25 @@ def test_output_failure_is_not_an_error_finding(workspace: Path, closed_pipe: bo
     assert b"Traceback" not in result.stderr
 
 
+def test_output_failure_to_a_regular_file(workspace: Path) -> None:
+    """os.devnull は Windows では端末とみなされ、行ごとに書き出される。通常のファイルで確かめる。"""
+    env = {key: value for key, value in os.environ.items() if key != "PYTHONUNBUFFERED"}
+    env["PYTHONPATH"] = str(REPOSITORY / "src")
+    path = workspace / "output.txt"
+    path.touch()
+    with path.open("rb") as stream:  # 読み取り専用なので、書き出すと OSError になる。
+        result = subprocess.run(
+            [sys.executable, "-m", "agents_md_lint"],
+            cwd=workspace,
+            env=env,
+            stdout=stream,
+            stderr=subprocess.PIPE,
+            check=False,
+        )
+    assert result.returncode == 120
+    assert b"Traceback" not in result.stderr
+
+
 def test_main_accepts_replaced_stdout(workspace: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """StringIO には reconfigure も文字コードもない。"""
     write_files(workspace, {"AGENTS.md": "`絵/a.md`\n"})
