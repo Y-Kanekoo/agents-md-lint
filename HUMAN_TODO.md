@@ -5,7 +5,7 @@
 
 ## 1. 名前の決定（ほかのすべての前提）
 
-- [ ] PyPI の配布名を決める。`agents-md-lint` は別作者が使用済み。候補の `agent-instructions-lint`・`agentsmd-drift`・`instruction-drift-lint` は 2027-01-01 時点で PyPI に未登録。決定後、`pyproject.toml` の `name` と README の変更を依頼する #p1 #setup
+- [ ] PyPI の配布名を決める。`agents-md-lint` は別作者が使用済み。候補は `agent-instructions-lint`（推奨。用途が伝わる）と `agent-file-drift`（短いが、矛盾の検査は伝わらない）。どちらも 2027-01-02 時点で PyPI・npm・Marketplace に未登録。単数形の `agent-instruction-lint` は別の名前として第三者が取得できる点に注意する。`instruction-drift-lint` は、PyPI にある同種のツール `instruction-drift` と紛らわしいため候補から外した。決定後、`pyproject.toml` の `name` と README の変更を依頼する #p1 #setup
 - [ ] Marketplace の action 名を決める。`agents-md-lint` は別作者が使用済みのため、`action.yml` の `name` は仮に `Agent Instructions Lint (SARIF)` としている。一意かどうかは手順3の公開画面で確認する #p1 #setup
 
 ## 2. PyPI（Trusted Publisher）

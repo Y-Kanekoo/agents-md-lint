@@ -15,11 +15,12 @@ uv tool install git+https://github.com/Y-Kanekoo/agents-md-lint
 agents-md-lint .                                  # human-readable text
 agents-md-lint . --format json                    # array of findings
 agents-md-lint . --format sarif > results.sarif   # SARIF 2.1.0
+agents-md-lint . --lang ja                        # messages in Japanese
 ```
 
 > Install from this repository. The `agents-md-lint` package on PyPI and the action of the same name on GitHub Marketplace are unrelated projects by other authors.
 
-Exit codes are **0** (no errors; warnings allowed), **1** (at least one error) and **2** (invalid arguments, configuration or unreadable input). Findings are currently written in Japanese; rule descriptions in SARIF are in Japanese and English. See [GitHub Action and SARIF](#github-action--sarif) for CI, and the [rule table](#ルール) for rule IDs.
+Exit codes are **0** (no errors; warnings allowed), **1** (at least one error) and **2** (invalid arguments, configuration or unreadable input). Messages are in English by default; `--lang ja` switches them to Japanese. See [GitHub Action and SARIF](#github-action--sarif) for CI, and the [rule table](#ルール) for rule IDs.
 
 ## インストール
 
@@ -41,7 +42,7 @@ uv run agents-md-lint .
 ## 使い方
 
 ```sh
-agents-md-lint [PATH] [--format text|json|sarif] [--max-age-days N] [--config .agents-md-lint.toml]
+agents-md-lint [PATH] [--format text|json|sarif] [--max-age-days N] [--config .agents-md-lint.toml] [--lang en|ja]
 agents-md-lint ./my-repo --format json --max-age-days 180
 agents-md-lint ./my-repo/AGENTS.md
 ```
@@ -50,7 +51,9 @@ PATH の既定値はカレントディレクトリです。ディレクトリ内
 
 終了コードは **0: errorなし（warningのみを含む）／1: errorあり／2: 引数・設定・読み取りエラー**。指示書に記載されたコマンドを実行することはありません。
 
-テキスト出力は日本語です。JSON は指摘の配列で、各要素に `rule_id`、`severity`、`file`（検査対象からの相対パス）、`line`（1始まり）、`message`、`hint` を持ちます。実行エラー時のJSONは `{"error": "説明"}` です。SARIF は次の節を参照してください。
+ヘルプ・指摘・エラーの表示は既定で英語です。**日本語で表示するには `--lang ja` を指定してください。** ルールID・severity・JSON のキー・終了コードは、表示言語で変わりません。
+
+JSON は指摘の配列で、各要素に `rule_id`、`severity`、`file`（検査対象からの相対パス）、`line`（1始まり）、`message`、`hint` を持ちます。実行エラー時のJSONは `{"error": "説明"}` です。標準出力が UTF-8 以外の場合（Windows でのファイルへの書き出しなど）は、ASCII 以外の文字を `\uXXXX` で出力します。SARIF は次の節を参照してください。
 
 ## GitHub Action / SARIF
 
@@ -98,6 +101,7 @@ Code Scanning on private repositories requires GitHub Code Security. Without it,
 | `config` | （空 / empty） | 設定ファイル。空なら検査対象の `.agents-md-lint.toml` / Config file |
 | `sarif-file` | （空 / empty） | SARIF の出力先。空なら `format: sarif` のときだけ `agents-md-lint.sarif` に出力 / SARIF destination |
 | `fail-on-error` | `true` | error の指摘で step を失敗させる。実行エラー（2）は常に失敗 / Fail on error findings; execution errors always fail |
+| `lang` | `en` | 表示言語 `en`・`ja`。SARIF の文言にも適用 / Language of messages, including SARIF |
 
 | Output | 説明 / Description |
 | --- | --- |
@@ -160,7 +164,7 @@ C004 = "warning"
 ./scripts/demo.sh
 ```
 
-問題のある例の終了コード1を確認してから、問題のない例を実行します。以下は実際の出力です。
+問題のある例の終了コード1を確認してから、問題のない例を、どちらも `--lang ja` で実行します。以下は実際の出力です。
 
 ```text
 === 問題を含む例 ===
