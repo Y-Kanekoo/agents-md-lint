@@ -78,7 +78,34 @@ BUILTIN_COMMANDS = re.compile(
     r"remove|rm|root|run|self-update|set|setup|store|unlink|up|update|upgrade|version|view|why|"
     r"workspaces?"
 )
+# 否定された語は指定とみなさない。C001 の判定には使わない。
+NEGATIVE = re.compile(
+    r"禁止|never|do not|must not|\b(?:don|doesn|mustn|shouldn|can)['’]t\b|\bshould not\b|"
+    r"\bcannot\b|\bavoid\b|\bno longer\b",
+    re.IGNORECASE,
+)
+# 「Use pnpm, not npm」の not 以降のように、比較のために挙げられた語を取り除く。
+CONTRAST = re.compile(
+    r"\b(?:not|instead of|rather than|over)\s+(?:using\s+|use\s+)?"
+    r"`?[\w-]+`?(?:(?:\s*,\s*(?:or\s+|and\s+)?|\s+or\s+|\s+and\s+)`?[\w-]+`?)*|"
+    r"(?<![\w-])`?[\w-]+`?\s*(?:ではなく|でなく|じゃなく|の代わりに)",
+    re.IGNORECASE | re.ASCII,
+)
+# 「pnpm or yarn」「npm、yarn、または pnpm」のように、選択肢として並べられたマネージャ。
+_MANAGER = rf"(?:{'|'.join(MANAGERS)})"
+_CHOICE_ITEM = (
+    rf"(?:`{_MANAGER}(?:\s[^`]*)?`|(?<![\w-]){_MANAGER}(?![\w-]))(?:\s*\((?!or\b)[^()`]*\))?"
+)
+MANAGER_NAME = re.compile(rf"(?<![\w-]){_MANAGER}(?![\w-])", re.IGNORECASE | re.ASCII)
+CHOICE = re.compile(
+    rf"{_CHOICE_ITEM}(?:\s*\(?(?:,?\s*(?:\bor\b\s*(?:[\w']+,?\s+){{0,3}}?|\b(?:and/or|and)\b)|"
+    rf"[,、・/|&]|、?(?:または|もしくは|あるいは|[かやと]))\s*{_CHOICE_ITEM}(?!\s+(?:is|are)\b))+|"
+    rf"{_CHOICE_ITEM}\s*,?\s*(?:\bor|または|もしくは)\s*$",
+    re.IGNORECASE | re.ASCII,
+)
 CODE_SPAN = re.compile(r"`([^`]+)`")
+# Do **not** use のような強調の記号。文面を調べる前に取り除く。
+EMPHASIS = re.compile(r"\*+|\b_|_\b")
 
 
 @dataclass(frozen=True)
@@ -224,6 +251,45 @@ def command_exists(base: Path, manager: str, target: str) -> bool:
     )
 
 
+def _is_negative(line: str) -> bool:
+    return bool(NEGATIVE.search(EMPHASIS.sub("", line)))
+
+
+def _alternatives(line: str) -> set[str]:
+    """同じ系統のほかのマネージャと並べて書かれたマネージャ。どれを使ってもよい。"""
+    result: set[str] = set()
+    for choice in CHOICE.finditer(line):
+        names = {name.lower() for name in MANAGER_NAME.findall(choice[0])}
+        open_ended = len(names) == 1 and re.search(
+            r"(?:or|または|もしくは)\s*$", choice[0], re.IGNORECASE
+        )
+        result |= {
+            name
+            for name in names
+            if open_ended or sum(MANAGERS[other] == MANAGERS[name] for other in names) > 1
+        }
+    return result
+
+
+def _specified_managers(line: str) -> list[str]:
+    """使うように指定されたパッケージマネージャ。単なる言及は含めない。"""
+    line = CONTRAST.sub("", EMPHASIS.sub("", line))
+    alternatives = _alternatives(line)
+    return [
+        manager
+        for manager in MANAGERS
+        if manager not in alternatives
+        and re.search(
+            rf"(?i:\b(?:use|with|via|prefer))\s+`?{manager}`?(?=\s*(?:$|[.,;:()。、]|(?i:for|to|in|as|"
+            rf"only|when|workspaces?|and|or)\b))|(?<![\w-]){manager}`?\s*(?:を|で|に)|"
+            rf"`{manager}\s+(?:run|test|install|i|ci|add|remove|sync|exec)\b"
+            # 個人の環境に入れるだけの「npm install -g …」は、リポジトリの指定ではない。
+            r"(?![^`]*\s(?:-g|--global)\b)",
+            line,
+        )
+    ]
+
+
 def extract(path: Path, number: int, line: str) -> list[Instruction]:
     result = []
 
@@ -234,13 +300,15 @@ def extract(path: Path, number: int, line: str) -> list[Instruction]:
     directive = bool(
         re.search(r"必ず|使用|使[うえ]|指定|実行|統一|always|must|use\b|run\b", line, re.IGNORECASE)
     )
-    negative = bool(re.search(r"禁止|never|do not|must not", line, re.IGNORECASE))
+    negative = _is_negative(line)
     if directive and not negative:
-        for manager, family in MANAGERS.items():
-            if re.search(rf"(?<![A-Za-z0-9_-]){manager}(?![A-Za-z0-9_-])", line):
-                add("manager", family, manager)
+        managers = _specified_managers(line)
+        for manager in managers:
+            # 同じ系統を1行に複数挙げた「npm または yarn」は、選択肢であり指定ではない。
+            if sum(MANAGERS[other] == MANAGERS[manager] for other in managers) == 1:
+                add("manager", MANAGERS[manager], manager)
     language = re.search(r"日本語で|英語で|\bin (Japanese|English)\b", line, re.IGNORECASE)
-    if language:
+    if language and not negative:
         subject_match = re.search(
             r"回答|コメント|ログ|ドキュメント|response|comments?|logs?|documentation",
             line,
@@ -458,9 +526,11 @@ def _check_frameworks(
         "Python": ("pyproject.toml", "setup.py", "requirements.txt"),
         "JavaScript": ("package.json",),
     }.items():
-        if re.search(
-            rf"(?<![A-Za-z0-9_-]){framework}(?![A-Za-z0-9_-])", line, re.IGNORECASE
-        ) and re.search(r"使用|使う|use\b|must", line, re.IGNORECASE):
+        if (
+            re.search(rf"(?<![A-Za-z0-9_-]){framework}(?![A-Za-z0-9_-])", line, re.IGNORECASE)
+            and re.search(r"使用|使う|use\b|must", line, re.IGNORECASE)
+            and not _is_negative(line)
+        ):
             present = any(
                 (base / marker).exists()
                 and (
