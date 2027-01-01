@@ -50,8 +50,10 @@ def _escape_unencodable_output() -> Iterator[None]:
     try:
         yield
     finally:
-        # 設定の変更時に未出力分が書き出される。head が先に閉じた、空き容量がないなどの失敗は、
-        # 従来どおり Python の終了処理に任せる（終了コード 120）。
+        # 設定の変更時に、バッファに残った出力が書き出される。その失敗（head が先に閉じた、
+        # 空き容量がないなど）は、従来どおり Python の終了処理に任せる（終了コード 120）。
+        # バッファに収まらない出力や PYTHONUNBUFFERED の指定時は、ここより前の print で失敗し、
+        # 従来どおり例外による終了コード 1 になる。
         with suppress(OSError):
             stream.reconfigure(errors=errors)
 

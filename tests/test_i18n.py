@@ -323,7 +323,14 @@ def test_main_restores_stdout(workspace: Path, monkeypatch: pytest.MonkeyPatch) 
 
 @pytest.mark.parametrize("closed_pipe", [True, False])
 def test_output_failure_is_not_an_error_finding(workspace: Path, closed_pipe: bool) -> None:
-    """head が先に閉じる、書き込めないなどの失敗を、終了コード 1（error あり）と取り違えさせない。"""
+    """バッファに残った出力を終了時に書き出せない失敗を、終了コード 1（error あり）にしない。
+
+    対象は、バッファに収まる少量の出力だけ。収まらない出力や PYTHONUNBUFFERED の指定時は
+    print の時点で書き込みに失敗し、例外による終了コード 1 になる（このテストの対象外）。
+    """
+    # 実行環境の指定を引き継ぐと、バッファを使わない動作に変わる。
+    env = {key: value for key, value in os.environ.items() if key != "PYTHONUNBUFFERED"}
+    env["PYTHONPATH"] = str(REPOSITORY / "src")
     if closed_pipe:
         reader, output = os.pipe()
         os.close(reader)
@@ -332,7 +339,7 @@ def test_output_failure_is_not_an_error_finding(workspace: Path, closed_pipe: bo
     result = subprocess.run(
         [sys.executable, "-m", "agents_md_lint"],
         cwd=workspace,
-        env={**os.environ, "PYTHONPATH": str(REPOSITORY / "src")},
+        env=env,
         stdout=output,
         stderr=subprocess.PIPE,
         check=False,
