@@ -2,6 +2,21 @@
 
 大きな変更ではリリース前に書き、ロールバックを一度試します。戻すときは revert コミットを使い、force push や履歴の書き換えはしません。
 
+## タグを付ける前の確認
+
+1. main の `ci-pass` が成功している。
+2. 取得済みの公開リポジトリで、誤検出と検出率を測り直す。通信も、対象の変更もしない。
+
+   ```sh
+   python -I scripts/scan_corpus.py src <ディレクトリ>... > after.json
+   python -I scripts/measure_recall.py src <ディレクトリ>... --expect 5210
+   ```
+
+   - 誤検出による終了コード 1 が0件で、前回より増えた指摘がない（前回の JSON を `scan_corpus.py` の最後に渡す）。
+   - 検出率が95%以上。5210 は 2027-01-02 に使った71件での参照の数なので、対象を変えたら新しい件数を記録する。
+   - 結果を [公開キット](../MONETIZATION_LAUNCH_KIT.md) の G6 と告知文に反映する。
+3. `uv build` で作った sdist に `HUMAN_TODO.md`・`docs/`・`scripts/`・`tests/` が入っていない。
+
 ## リリース記録
 
 ### （日付・バージョンや変更名）
