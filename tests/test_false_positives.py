@@ -116,6 +116,7 @@ def test_common_english_is_accepted(tmp_path: Path, text: str) -> None:
         ("Respond in Japanese\nRespond in English", "C003"),
         ("Run tests with `npm test`.\nRun tests with `vitest`.", "C004"),
         ("must deploy\nnever deploy", "C001"),
+        ("always deploy\n  -  deploy  は禁止。", "C001"),
         ("See `docs/missing.md` and `src/App.js`.", "S001"),
         ("See `missing.py`.", "S001"),
         ("See `src/main.c`.", "S001"),
@@ -398,7 +399,20 @@ def test_suppressed_reference_does_not_hide_the_next_one(tmp_path: Path) -> None
 
 
 @pytest.mark.parametrize(
-    "text", ["run test " * 4000 + "`npm test`", "use a-" * 9000 + " test `npm test`"]
+    "text",
+    [
+        "run test " * 4000 + "`npm test`",
+        "use a-" * 9000 + " test `npm test`",
+        "run test " + " " * 50_000 + "`pytest`",
+        "run test " + "," * 50_000 + "`pytest`",
+        "`" * 50_000 + "a`",
+        "`" * 400_000 + "a`",
+        "use `npm x`" + " " * 50_000 + "x",
+        "use npm or" + " " * 50_000 + "x",
+        "Use uv, not " + "`npm install` or " * 20_000 + "x",
+        "`a b` " * 20_000 + "を使用",
+    ],
+    ids=lambda text: f"{text[:12]}-{len(text)}",
 )
 def test_long_line_is_checked_in_time(tmp_path: Path, text: str) -> None:
     """他人の pull request を検査しても、長い1行で CI が止まらない。"""

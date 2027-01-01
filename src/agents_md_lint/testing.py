@@ -120,9 +120,11 @@ RUN_TASK = re.compile(
     r"テスト(?:スイート|コマンド)?は\s*§\s*(?:を|で)実行",
     re.IGNORECASE,
 )
-# 「, not `npm test`」のように、比較のために挙げられたコマンド。
+# 「, not `npm test`」のように、比較のために挙げられたコマンド。長さを制限する前の行全体に使うため、
+# 空白やカンマの並びを、途中から何度も読み直さない書き方にする。
 REJECTED = re.compile(
-    r"[\s,]*\b(?:not|instead of|rather than|over)\s+(?:\w+\s+)?§|§\s*(?:ではなく|の代わりに)",
+    r"(?<![\s,])[\s,]*+\b(?:not|instead of|rather than|over)\s+(?:\w+\s+)?§|"
+    r"§\s*(?:ではなく|の代わりに)",
     re.IGNORECASE,
 )
 

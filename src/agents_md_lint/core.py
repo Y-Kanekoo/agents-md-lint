@@ -107,10 +107,11 @@ _CHOICE_ITEM = (
     rf"(?:`{_MANAGER}(?:\s[^`]*)?`|(?<![\w-]){_MANAGER}(?![\w-]))(?:\s*\((?!or\b)[^()`]*\))?"
 )
 MANAGER_NAME = re.compile(rf"(?<![\w-]){_MANAGER}(?![\w-])", re.IGNORECASE | re.ASCII)
+# 空白の並びを2か所で分け合うと処理時間が急に増えるため、先に読む側を possessive にする。
 CHOICE = re.compile(
-    rf"{_CHOICE_ITEM}(?:\s*\(?(?:,?\s*(?:\bor\b\s*(?:[\w']+,?\s+){{0,3}}?|\b(?:and/or|and)\b)|"
+    rf"{_CHOICE_ITEM}(?:\s*+\(?(?:,?\s*(?:\bor\b\s*+(?:[\w']+,?\s++){{0,3}}?|\b(?:and/or|and)\b)|"
     rf"[,、・/|&]|、?(?:または|もしくは|あるいは|[かやと]))\s*{_CHOICE_ITEM}(?!\s+(?:is|are)\b))+|"
-    rf"{_CHOICE_ITEM}\s*,?\s*(?:\bor|または|もしくは)\s*$",
+    rf"{_CHOICE_ITEM}\s*+,?\s*(?:\bor|または|もしくは)\s*$",
     re.IGNORECASE | re.ASCII,
 )
 FILE_NAME = re.compile(
@@ -138,7 +139,7 @@ GENERATED_DIRS = (DEFAULT_EXCLUDES - {"build"}) | {".next"}
 # ソースの置き場所にも使われる名前。先頭にあり、実在しない場合だけ生成物とみなす。
 OUTPUT_DIRS = {"build", "coverage", "out", "target"}
 # CommonMark のフェンス。引用と箇条書きの中にも書ける。
-FENCE = re.compile(r"\s*(?:>\s*)*(?:(?:[-*+]|\d+[.)])\s+)*(`{3,}(?!.*`)|~{3,})(.*)")
+FENCE = re.compile(r"\s*(?:>\s*)*(?:(?:[-*+]|\d+[.)])\s+)*(`{3,}+(?!.*`)|~{3,})(.*)")
 
 
 @dataclass(frozen=True)
@@ -368,7 +369,8 @@ def extract(path: Path, number: int, line: str, section: str = "") -> list[Instr
             result.append(Instruction(path, number, "test", scope, command, explicit))
     required = re.search(r"(?:必ず\s*|(?:always|must)\s+)(.+?)[。.!]?$", line, re.IGNORECASE)
     forbidden = re.search(r"(?:never|do not|must not)\s+(.+?)[。.!]?$", line, re.IGNORECASE)
-    japanese = re.search(r"^\s*(?:[-*]\s*)?(.+?)\s*(?:は禁止|を禁止|禁止)[。.]?$", line)
+    # 前後の空白は下で取り除く。ここで読み飛ばすと、空白の長い行で処理時間が急に増える。
+    japanese = re.search(r"^(?:\s*+[-*])?(.+?)(?:は禁止|を禁止|禁止)[。.]?$", line)
     match = forbidden or japanese or required
     if match:
         subject = re.sub(r"[\s`。.!]+", "", match[1]).lower()
