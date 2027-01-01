@@ -14,6 +14,7 @@ from string import Formatter
 from typing import Any
 
 import pytest
+import yaml
 
 import agents_md_lint
 from agents_md_lint import CONFIG_FILE, TOOL_NAME, __version__
@@ -188,6 +189,8 @@ def test_user_values_are_not_translated(
 
 def test_default_language_is_the_same_everywhere(workspace: Path) -> None:
     """既定が入口ごとに食い違うと、日英の混ざった SARIF ができる。"""
+    action = yaml.safe_load((REPOSITORY / "action.yml").read_text(encoding="utf-8"))
+    assert action["inputs"]["lang"]["default"] == DEFAULT_LANG
     for function in (lint, to_sarif):
         assert inspect.signature(function).parameters["lang"].default == DEFAULT_LANG
     write_files(workspace, CASES["C001"])
