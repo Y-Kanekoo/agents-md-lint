@@ -12,16 +12,24 @@ import sys
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
-
-sys.path.insert(0, sys.argv[1])
-from agents_md_lint.core import Config, discover, lint
+from typing import TypedDict
 
 REGULAR = 5  # 指示書がこの数以下なら、通常の規模とみなす。
 
 
-def scan(root: Path) -> tuple[str, dict[str, object]]:
+class Result(TypedDict):
+    files: int
+    findings: list[list[str | int]]
+
+
+def scan(root: Path) -> tuple[str, Result]:
+    # 検査する版は引数で選ぶため、main() が検索先を設定した後に読み込む。
+    from agents_md_lint.core import Config, discover, lint
+
     root_path = root.resolve()
-    findings = [[f.rule_id, f.severity, f.file, f.line, f.message] for f in lint(root_path)]
+    findings: list[list[str | int]] = [
+        [f.rule_id, f.severity, f.file, f.line, f.message] for f in lint(root_path)
+    ]
     return root.name, {"files": len(discover(root_path, Config())), "findings": findings}
 
 
@@ -30,6 +38,10 @@ def report(text: str) -> None:
 
 
 def main() -> int:
+    if len(sys.argv) < 3:
+        report(__doc__ or "")
+        return 2
+    sys.path.insert(0, sys.argv[1])
     roots = sorted(path for path in Path(sys.argv[2]).iterdir() if path.is_dir())
     with ProcessPoolExecutor(6) as pool:
         result = dict(pool.map(scan, roots))
