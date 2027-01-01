@@ -31,6 +31,7 @@ from agents_md_lint.testing import (
     CODE_SPAN,
     EMPHASIS,
     RUNNERS,
+    SCRIPT,
     UNKNOWN,
     calls,
     find_commands,
@@ -136,6 +137,9 @@ TEST_DEFINITIONS = {
     "nox": "noxfile.py",
     "tox": "tox.ini",
 }
+# 定義のファイルを読む上限。巨大なファイルで検査が止まるのを防ぐ。
+MAX_DEFINITION_BYTES = 256 * 1024
+COMMENT_LINE = re.compile(r"^[ \t]*#.*$", re.MULTILINE)
 # 取得した直後のリポジトリにないのが正常なディレクトリ。名前だけで生成物だとわかる。
 GENERATED_DIRS = (DEFAULT_EXCLUDES - {"build"}) | {".next"}
 # ソースの置き場所にも使われる名前。先頭にあり、実在しない場合だけ生成物とみなす。
@@ -630,17 +634,37 @@ def _display(instruction: Instruction) -> str | Text:
     return REQUIRED if instruction.value == "required" else FORBIDDEN
 
 
-def _test_definition(base: Path, tool: str) -> str:
-    """別の道具を呼び出す入口（npm test や make test など）の定義。"""
+def _test_definition(base: Path, base_root: Path, tool: str) -> str:
+    """別の道具を呼び出す入口（npm test や make test など）の定義。確認できなければ空文字を返す。"""
     name, _, target = tool.partition(" ")
-    if RUNNERS.get(name) == "script":
-        scripts = read_mapping(base / "package.json").get("scripts", {})
+    is_package = RUNNERS.get(name) == "script"
+    if is_package:
+        path = base / "package.json"
+    elif name in TEST_DEFINITIONS or SCRIPT.fullmatch(name):
+        path = base / TEST_DEFINITIONS.get(name, name)
+    else:  # pytest や cargo のような道具の名前は、ファイルの場所を表さない。
+        return ""
+    try:
+        # 他人の pull request に含まれるリンクで、検査対象の外を読まない。親ディレクトリも確認する。
+        if path.is_symlink() or not path.is_file() or not path.resolve().is_relative_to(base_root):
+            return ""
+        with path.open("rb") as stream:
+            text = stream.read(MAX_DEFINITION_BYTES).decode("utf-8", errors="replace")
+        if not is_package:
+            return COMMENT_LINE.sub("", text)
+        package = json.loads(text)
+        scripts = package.get("scripts") if isinstance(package, dict) else None
         return str(scripts.get(target, "")) if isinstance(scripts, dict) else ""
-    path = base / TEST_DEFINITIONS.get(name, name)
-    return path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
+    except (OSError, ValueError, TypeError, RecursionError):
+        return ""
 
 
-def _is_same_test(previous: Instruction, current: Instruction, base_root: Path) -> bool:
+def _is_same_test(
+    previous: Instruction,
+    current: Instruction,
+    base_root: Path,
+    definitions: dict[tuple[Path, str], str],
+) -> bool:
     """2つのテストコマンドが両立するか。矛盾だと言い切れない場合も True を返す。"""
     (first, first_role), (second, second_role) = map(parse_tool, (previous.value, current.value))
     if first == second:
@@ -651,10 +675,13 @@ def _is_same_test(previous: Instruction, current: Instruction, base_root: Path) 
     if not (previous.explicit and current.explicit) and not replaceable:
         return True
     # npm test が内部で vitest を実行するなら、どちらの書き方でも同じ。
-    return any(
-        calls(_test_definition(context_dir(path, base_root), tool), other)
-        for path, tool, other in ((previous.path, first, second), (current.path, second, first))
-    )
+    for path, tool, other in ((previous.path, first, second), (current.path, second, first)):
+        key = (context_dir(path, base_root), tool)
+        if key not in definitions:
+            definitions[key] = _test_definition(key[0], base_root, tool)
+        if calls(definitions[key], other):
+            return True
+    return False
 
 
 def _check_cross_file(
@@ -663,6 +690,7 @@ def _check_cross_file(
     emit: Emit,
 ) -> None:
     """ファイル横断の検査（D001、指示の衝突 C001〜C004）を行う。"""
+    definitions: dict[tuple[Path, str], str] = {}  # 組み合わせのたびに読み直さない。
     for index, current in enumerate(instructions):
         if current.kind == "manager":
             base = context_dir(current.path, base_root)
@@ -685,7 +713,7 @@ def _check_cross_file(
                 previous.subject,
             ) or current.value == previous.value:
                 continue
-            if current.kind == "test" and _is_same_test(previous, current, base_root):
+            if current.kind == "test" and _is_same_test(previous, current, base_root, definitions):
                 continue
             # 別々の SKILL は独立した作業指示として扱う。
             if current.path != previous.path and "SKILL.md" in {

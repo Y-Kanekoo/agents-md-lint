@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from agents_md_lint import core
 from agents_md_lint.core import _is_generated, lint
 
 PACKAGE = '{"scripts":{"test":"x","e2e":"x","test:watch":"x"},"devDependencies":{"vitest":"1"}}'
@@ -210,6 +211,7 @@ CONFLICTING_TESTS = [
     ("You can run the tests with `npm test`.", "Run tests with `mocha`."),
     ("Use `npm test` instead of `vitest` to run tests.", "Run tests with `vitest`."),
     ("`pytest` でテストを実行する", "テストは必ず `tox` で実行"),
+    ("Run tests with `pnpm vitest`.", "Run tests with `jest`."),
     ("Run tests with `acme-test`.", "Run tests with `other-test --all`."),
     ("テストは `a` を実行", "テストは `b` を実行"),
     ("Use `pytest` to **run** tests.", "Use `tox` to **run** tests."),
@@ -307,6 +309,7 @@ def test_compatible_test_commands(tmp_path: Path, first: str, second: str, split
     ("name", "content", "command", "other"),
     [
         ("package.json", '{"scripts":{"test":"vitest run"}}', "npm test", "vitest"),
+        ("package.json", '{"scripts":{"test":"vitest run"}}', "pnpm test", "pnpm vitest"),
         ("Makefile", "test:\n\tuv run pytest\n", "make test", "pytest"),
         ("Makefile", "test:\n\tnpm run test\n", "make test", "npm test"),
         ("tox.ini", "[testenv]\ncommands = pytest\n", "tox", "pytest"),
@@ -339,10 +342,157 @@ def test_rejected_command_is_not_a_specified_manager(tmp_path: Path, line: str) 
     assert not conflicts(tmp_path, "C002")
 
 
+def write_tests(root: Path, first: str, second: str) -> None:
+    text = f"Run tests with `{first}`.\nRun tests with `{second}`.\n"
+    (root / "AGENTS.md").write_text(text, encoding="utf-8")
+
+
+VITEST = '{"scripts":{"test":"vitest"}}'
+
+
+@pytest.mark.parametrize(
+    ("link", "target", "content", "command", "other"),
+    [
+        ("scripts/test.sh", "secret", "pytest", "./scripts/test.sh", "pytest"),
+        ("Makefile", "secret", "pytest", "make test", "pytest"),
+        ("package.json", "secret", VITEST, "npm test", "vitest"),
+        ("scripts", "", "pytest", "./scripts/test.sh", "pytest"),  # 親ディレクトリのリンク。
+    ],
+)
+def test_definition_outside_the_root_is_not_read(
+    tmp_path: Path, link: str, target: str, content: str, command: str, other: str
+) -> None:
+    """リンクをたどって、検査対象の外にあるファイルの中身を結果に反映しない。"""
+    root, outside = tmp_path / "repo", tmp_path / "outside"
+    outside.mkdir()
+    (outside / (target or "test.sh")).write_text(content, encoding="utf-8")
+    (root / link).parent.mkdir(parents=True)
+    (root / link).symlink_to(outside / target)
+    write_tests(root, command, other)
+    assert conflicts(root, "C004") == ["error"]
+
+
+def test_definition_in_a_linked_directory_inside_the_root(tmp_path: Path) -> None:
+    (tmp_path / "tools").mkdir()
+    (tmp_path / "tools/test.sh").write_text("pytest", encoding="utf-8")
+    (tmp_path / "scripts").symlink_to("tools")
+    write_tests(tmp_path, "./scripts/test.sh", "pytest")
+    assert not conflicts(tmp_path, "C004")
+    (tmp_path / "scripts").unlink()
+    (tmp_path / "scripts").symlink_to("scripts")  # 自分自身を指すリンク。
+    assert conflicts(tmp_path, "C004") == ["error"]
+
+
+@pytest.mark.parametrize(
+    ("name", "content", "command", "other"),
+    [
+        ("pytest", "unittest", "pytest", "python -m unittest"),
+        ("cargo", "npm test", "cargo test", "npm test"),
+    ],
+)
+def test_file_named_like_a_tool_is_not_a_definition(
+    tmp_path: Path, name: str, content: str, command: str, other: str
+) -> None:
+    (tmp_path / name).write_text(content, encoding="utf-8")
+    write_tests(tmp_path, command, other)
+    assert conflicts(tmp_path, "C004") == ["error"]
+
+
+@pytest.mark.parametrize(
+    ("name", "content", "command", "other"),
+    [
+        ("Makefile", "test:\n\tunittest\n", "make test", "pytest"),
+        ("tox.ini", "commands = unittest\n", "tox", "pytest"),
+        ("package.json", '{"scripts":{"test":"mocha"}}', "npm test", "vitest"),
+    ],
+)
+def test_unreadable_definition(
+    tmp_path: Path, name: str, content: str, command: str, other: str
+) -> None:
+    """権限がなくても検査を続ける。管理者のように読める環境でも、結果は同じになる。"""
+    path = tmp_path / name
+    path.write_text(content, encoding="utf-8")
+    path.chmod(0)
+    write_tests(tmp_path, command, other)
+    try:
+        # S002 は、読めないだけの Makefile に定義がないとは指摘しない。
+        assert [finding.rule_id for finding in lint(tmp_path)] == ["C004"]
+    finally:
+        path.chmod(0o600)
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        '{ // comment\n "scripts": {"test": "vitest"}\n}',
+        "[]",
+        '{"scripts":[]}',
+        "[" * 100_000,
+        None,
+    ],
+)
+def test_broken_package_json_does_not_stop_the_check(tmp_path: Path, content: str | None) -> None:
+    path = tmp_path / "package.json"
+    if content is None:
+        path.mkdir()
+    else:
+        path.write_text(content, encoding="utf-8")
+    write_tests(tmp_path, "npm test", "vitest")
+    assert conflicts(tmp_path, "C004") == ["error"]
+
+
+@pytest.mark.parametrize(
+    ("name", "command"), [("tox.ini", "tox"), ("scripts/test.sh", "./scripts/test.sh")]
+)
+def test_definition_that_is_not_utf8(tmp_path: Path, name: str, command: str) -> None:
+    (tmp_path / name).parent.mkdir(exist_ok=True)
+    (tmp_path / name).write_bytes(b"\xff\xfe\x00\npytest\n")
+    write_tests(tmp_path, command, "pytest")
+    assert not conflicts(tmp_path, "C004")
+
+
 def test_makefile_that_is_not_utf8(tmp_path: Path) -> None:
     (tmp_path / "Makefile").write_bytes(b"# \xff\xfe\ntest:\n\tpytest\n")
     (tmp_path / "AGENTS.md").write_text("`make test`\n`make missing`\n", encoding="utf-8")
     assert [(finding.rule_id, finding.line) for finding in lint(tmp_path)] == [("S002", 2)]
+
+
+def test_directory_named_makefile_defines_nothing(tmp_path: Path) -> None:
+    (tmp_path / "Makefile").mkdir()
+    write_tests(tmp_path, "make test", "pytest")
+    assert {finding.rule_id for finding in lint(tmp_path)} == {"C004", "S002"}
+
+
+def test_comment_in_a_definition_is_not_a_call(tmp_path: Path) -> None:
+    makefile = "# Do not use pytest\ntest:\n\t# pytest\n\tpython -m unittest\n"
+    (tmp_path / "Makefile").write_text(makefile, encoding="utf-8")
+    write_tests(tmp_path, "make test", "pytest")
+    assert conflicts(tmp_path, "C004") == ["error"]
+    write_tests(tmp_path, "make test", "python -m unittest")
+    assert not conflicts(tmp_path, "C004")
+
+
+def test_large_definition_is_read_once_and_partially(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """指示の組み合わせごとに読み直さず、上限より後ろは読まない。"""
+    reads = []
+    original = core._test_definition
+
+    def spy(base: Path, base_root: Path, tool: str) -> str:
+        reads.append((base, tool))
+        return original(base, base_root, tool)
+
+    monkeypatch.setattr(core, "_test_definition", spy)
+    filler = "x = 1\n" * (2 * 1024 * 1024 // 6)
+    (tmp_path / "Makefile").write_text(f"{filler}test:\n\tpytest\n", encoding="utf-8")
+    write_tests(tmp_path, "make test", "pytest")
+    text = (tmp_path / "AGENTS.md").read_text(encoding="utf-8")
+    (tmp_path / "AGENTS.md").write_text(text * 20, encoding="utf-8")
+    started = time.perf_counter()
+    assert conflicts(tmp_path, "C004")
+    assert time.perf_counter() - started < 2
+    assert sorted(reads) == [(tmp_path, "make test"), (tmp_path, "pytest")]
 
 
 @pytest.mark.parametrize(

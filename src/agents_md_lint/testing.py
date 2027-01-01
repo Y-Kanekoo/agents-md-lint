@@ -206,5 +206,9 @@ def find_commands(line: str, section: str) -> list[tuple[str, str, bool]]:
 
 def calls(definition: str, tool: str) -> bool:
     """定義の中で、その道具を呼び出しているか。"""
+    if not all(
+        word in definition for word in tool.split()
+    ):  # 長い定義を正規表現で調べずに済ませる。
+        return False
     pattern = re.escape(tool).replace(r"\ ", r"\s+(?:run\s+)?")
     return re.search(rf"(?<![\w-]){pattern}(?![\w-])", definition) is not None
