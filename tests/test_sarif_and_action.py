@@ -13,8 +13,8 @@ import yaml
 
 from agents_md_lint import __version__
 from agents_md_lint.cli import main
-from agents_md_lint.core import RULES
-from agents_md_lint.sarif import RULE_DETAILS
+from agents_md_lint.core import RULES, Finding
+from agents_md_lint.sarif import RULE_DETAILS, to_sarif
 
 REPOSITORY = Path(__file__).resolve().parents[1]
 CONFLICT = "must deploy\nnever deploy\n"
@@ -139,6 +139,49 @@ def test_empty_file_has_one_based_region(
     assert [result["ruleId"] for result in results] == ["K001", "K001"]
     region = results[0]["locations"][0]["physicalLocation"]["region"]
     assert region == {"startLine": 1, "startColumn": 1, "endLine": 1, "endColumn": 1}
+
+
+@pytest.mark.parametrize(
+    ("line", "start_line", "end_column"), [(-1, 1, 1), (0, 1, 1), (1, 1, 6), (2, 2, 4), (3, 3, 1)]
+)
+def test_region_handles_out_of_range_line(
+    workspace: Path, line: int, start_line: int, end_column: int
+) -> None:
+    write(workspace, "AGENTS.md", "first\nend\n")
+    data: dict[str, Any] = to_sarif(
+        [Finding("S001", "warning", "AGENTS.md", line, "説明", "ヒント")], workspace
+    )
+    region = data["runs"][0]["results"][0]["locations"][0]["physicalLocation"]["region"]
+    assert region == {
+        "startLine": start_line,
+        "startColumn": 1,
+        "endLine": start_line,
+        "endColumn": end_column,
+    }
+
+
+def test_each_file_is_read_once(workspace: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    first = write(workspace, "AGENTS.md", "a\nbb\n").resolve()
+    second = write(workspace, "docs/AGENTS.md", "cccc\n").resolve()
+    findings = [
+        Finding("S001", "warning", file, line, "説明", "ヒント")
+        for file, line in [("AGENTS.md", 1), ("docs/AGENTS.md", 1), ("AGENTS.md", 2)]
+    ]
+    read: list[Path] = []
+    original = Path.read_text
+
+    def read_text(path: Path, *args: Any, **kwargs: Any) -> str:
+        read.append(path)
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+    data: dict[str, Any] = to_sarif(findings, workspace)
+    assert sorted(read) == sorted([first, second])
+    columns = [
+        result["locations"][0]["physicalLocation"]["region"]["endColumn"]
+        for result in data["runs"][0]["results"]
+    ]
+    assert columns == [2, 5, 3]
 
 
 @pytest.mark.parametrize("target", ["packages/app", "packages/app/AGENTS.md"])

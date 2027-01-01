@@ -44,10 +44,14 @@ def _rule(rule_id: str) -> dict[str, object]:
     }
 
 
-def _region(path: Path, line: int) -> dict[str, int]:
-    """行全体を範囲にする。GitHub は開始・終了の行と列をすべて必須としている。"""
-    lines = path.read_text(encoding="utf-8").splitlines()
-    text = lines[line - 1] if line <= len(lines) else ""
+def _region(lines: list[str], line: int) -> dict[str, int]:
+    """行全体を範囲にする。
+
+    GitHub の資料の表では開始・終了の行と列がすべて必須だが、同じ資料の例には startLine だけの
+    ものもある。4項目の出力はどちらの解釈でも有効で、行全体が強調表示される。
+    """
+    text = lines[line - 1] if 1 <= line <= len(lines) else ""
+    line = max(line, 1)  # SARIF の行番号は1以上。
     return {
         "startLine": line,
         "startColumn": 1,
@@ -65,6 +69,11 @@ def to_sarif(findings: list[Finding], root: Path) -> dict[str, object]:
     # 実行場所からの相対パスにする。実行場所の外は検査対象からの相対パスのままにする。
     prefix = base_root.relative_to(current) if base_root.is_relative_to(current) else Path()
     rule_ids = list(RULES)
+    # 同じファイルに指摘が複数あっても、読み込みは1回にする。
+    lines_by_file = {
+        file: (base_root / file).read_text(encoding="utf-8").splitlines()
+        for file in {finding.file for finding in findings}
+    }
     return {
         "$schema": SCHEMA_URI,
         "version": "2.1.0",
@@ -92,7 +101,7 @@ def to_sarif(findings: list[Finding], root: Path) -> dict[str, object]:
                                         "uri": quote((prefix / finding.file).as_posix()),
                                         "uriBaseId": "%SRCROOT%",
                                     },
-                                    "region": _region(base_root / finding.file, finding.line),
+                                    "region": _region(lines_by_file[finding.file], finding.line),
                                 }
                             }
                         ],
