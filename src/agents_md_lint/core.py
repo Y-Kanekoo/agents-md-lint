@@ -65,7 +65,20 @@ LOCKS = {
     "Pipfile.lock": "pip",
 }
 DISABLE_COMMENT = f"{TOOL_NAME}-disable-next-line"
-COMMAND = re.compile(r"\b(npm run|pnpm(?: run)?|yarn(?: run)?|uv run|make|just)\s+([\w:.-]+)")
+# 英文中の make sure や just a と区別するため、コマンドの先頭に書かれたものだけを対象にする。
+# 続きが / や = の場合は、ターゲット名ではなくパスや変数なので対象にしない。
+COMMAND = re.compile(
+    r"(?:^|&&|\|\||[;|(])\s*(?:\$\s+)?(?:\w+=\S*\s+)*"
+    r"(npm run|pnpm(?: run)?|yarn(?: run)?|uv run|make|just)\s+(\w[\w:.-]*+)(?![/=*@<{$])"
+)
+# pnpm と yarn の組み込みコマンド。package.json の scripts にないのが正常。
+BUILTIN_COMMANDS = re.compile(
+    r"add|audit|bin|cache|config|create|dedupe|deploy|dlx|doctor|env|exec|fetch|global|help|import|"
+    r"info|init|install|i|link|list|login|ls|node|outdated|pack|patch|prune|publish|rebuild|"
+    r"remove|rm|root|run|self-update|set|setup|store|unlink|up|update|upgrade|version|view|why|"
+    r"workspaces?"
+)
+CODE_SPAN = re.compile(r"`([^`]+)`")
 
 
 @dataclass(frozen=True)
@@ -169,9 +182,18 @@ def context_dir(path: Path, root: Path) -> Path:
 
 def command_exists(base: Path, manager: str, target: str) -> bool:
     if manager.startswith(("npm", "pnpm", "yarn")):
-        scripts = read_mapping(base / "package.json").get("scripts", {})
-        return isinstance(scripts, dict) and target in scripts
+        package = read_mapping(base / "package.json")
+        scripts = package.get("scripts", {})
+        if isinstance(scripts, dict) and target in scripts:
+            return True
+        # pnpm と yarn は、run を省くと依存パッケージのコマンドも実行できる。
+        declared = (package.get(key) for key in ("dependencies", "devDependencies"))
+        return manager in ("pnpm", "yarn") and any(
+            isinstance(names, dict) and target in names for names in declared
+        )
     if manager == "uv run":
+        if target in ("python", "python3"):
+            return True
         data = read_mapping(base / "pyproject.toml")
         project = data.get("project", {})
         scripts = project.get("scripts", {}) if isinstance(project, dict) else {}
@@ -195,7 +217,7 @@ def command_exists(base: Path, manager: str, target: str) -> bool:
     path = base / filename
     return path.exists() and bool(
         re.search(
-            rf"^{re.escape(target)}(?:\s[^\n:]*)?\s*:(?!=)",
+            rf"^(?:{re.escape(target)}(?:\s[^\n:]*)?\s*:(?!=)|alias\s+{re.escape(target)}\s*:=)",
             path.read_text(encoding="utf-8"),
             re.MULTILINE,
         )
@@ -316,7 +338,7 @@ def lint(
                 instructions.extend(extract(path, number, line))
             _check_deprecated_terms(path, number, line, config.deprecated_terms, emit)
             _check_stale_dates(path, number, line, today, max_age_days, emit)
-            _check_commands(path, number, line, base, emit)
+            _check_commands(path, number, line, fenced, base, emit)
             _check_references(path, number, line, base, emit)
             tree = re.match(r"^([ │]*)(?:├──|└──|\+--|\|--)\s+([\w.-]+)/", line)
             if tree:
@@ -368,13 +390,19 @@ def _check_commands(
     path: Path,
     number: int,
     line: str,
+    fenced: bool,
     base: Path,
     emit: Emit,
 ) -> None:
     """コマンドの定義（S002）を検査する。"""
-    for match in COMMAND.finditer(line):
-        if not command_exists(base, match[1], match[2]):
-            emit("S002", path, number, {"command": match[0]}, None)
+    for code in [line] if fenced else CODE_SPAN.findall(line):
+        if re.search(r"\bcd\s", code):  # 別のディレクトリの定義は確認できない。
+            continue
+        for match in COMMAND.finditer(code.strip()):
+            if match[1] in ("pnpm", "yarn") and BUILTIN_COMMANDS.fullmatch(match[2]):
+                continue
+            if not command_exists(base, match[1], match[2]):
+                emit("S002", path, number, {"command": f"{match[1]} {match[2]}"}, None)
 
 
 def _check_references(
