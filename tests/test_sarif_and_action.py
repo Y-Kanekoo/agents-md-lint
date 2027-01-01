@@ -352,6 +352,88 @@ def test_action_execution_error_always_fails(
     assert not (workspace / "result.sarif").exists()
 
 
+@pytest.mark.parametrize("log_format", ["text", "sarif"])
+@pytest.mark.parametrize("target", [".", "existing", "existing/", "new/."])
+def test_action_rejects_directory_as_sarif_file(
+    action: dict[str, Any], workspace: Path, target: str, log_format: str
+) -> None:
+    write(workspace, "AGENTS.md", CONFLICT)
+    (workspace / "existing").mkdir()
+    status, outputs, log = run_action(
+        action, workspace, sarif_file=target, format=log_format, fail_on_error="false"
+    )
+    assert (status, outputs) == (2, {"exit-code": "2", "sarif-path": ""})
+    assert "::error::sarif-file にはディレクトリではなく" in log
+    assert list((workspace / "existing").iterdir()) == []
+
+
+@pytest.mark.parametrize("target", ["AGENTS.md/out.sarif", "AGENTS.md/nested/out.sarif"])
+def test_action_reports_uncreatable_sarif_parent(
+    action: dict[str, Any], workspace: Path, target: str
+) -> None:
+    write(workspace, "AGENTS.md", CONFLICT)
+    status, outputs, log = run_action(action, workspace, sarif_file=target, fail_on_error="false")
+    assert (status, outputs) == (2, {"exit-code": "2", "sarif-path": ""})
+    assert "::error::sarif-file の親ディレクトリを作成できません" in log
+    assert (workspace / "AGENTS.md").read_text(encoding="utf-8") == CONFLICT
+
+
+def test_action_reports_unwritable_sarif_file(action: dict[str, Any], workspace: Path) -> None:
+    write(workspace, "AGENTS.md", CONFLICT)
+    # 末尾が / の存在しないパスへは、root で実行しても移動できない。
+    status, outputs, log = run_action(
+        action, workspace, sarif_file="missing/", fail_on_error="false"
+    )
+    assert (status, outputs) == (2, {"exit-code": "2", "sarif-path": ""})
+    assert "::error::sarif-file に書き込めません" in log
+    assert not (workspace / "missing").exists()
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r", "\r\n"])
+def test_action_rejects_newline_in_sarif_file(
+    action: dict[str, Any], workspace: Path, newline: str
+) -> None:
+    write(workspace, "AGENTS.md", CONFLICT)
+    target = f"out.sarif{newline}exit-code=0{newline}::warning::injected"
+    status, outputs, log = run_action(action, workspace, sarif_file=target, fail_on_error="false")
+    assert (status, outputs) == (2, {"exit-code": "2", "sarif-path": ""})
+    # 辞書では重複した行を検出できないため、ファイル全体も確認する。
+    assert (workspace / "github_output").read_bytes() == b"exit-code=2\nsarif-path=\n"
+    assert "::error::sarif-file に改行" in log
+    assert "injected" not in log
+    assert sorted(path.name for path in workspace.iterdir()) == ["AGENTS.md", "github_output"]
+
+
+def test_action_keeps_existing_sarif_when_lint_fails(
+    action: dict[str, Any], workspace: Path
+) -> None:
+    existing = write(workspace, "result.sarif", "previous")
+    status, outputs, _ = run_action(action, workspace, path="missing", sarif_file="result.sarif")
+    assert (status, outputs) == (2, {"exit-code": "2", "sarif-path": ""})
+    assert existing.read_text(encoding="utf-8") == "previous"
+
+
+def test_action_replaces_existing_sarif(action: dict[str, Any], workspace: Path) -> None:
+    write(workspace, "AGENTS.md", CONFLICT)
+    existing = write(workspace, "result.sarif", "previous")
+    mode = existing.stat().st_mode
+    status, outputs, _ = run_action(action, workspace, sarif_file="result.sarif")
+    assert (status, outputs) == (1, {"exit-code": "1", "sarif-path": "result.sarif"})
+    assert uris(json.loads(existing.read_text(encoding="utf-8"))) == ["AGENTS.md"]
+    # 一時ファイルの 0600 を引き継がず、通常のファイルと同じ権限にする。
+    assert existing.stat().st_mode == mode
+
+
+def test_action_clears_sarif_path_when_log_run_fails(
+    action: dict[str, Any], workspace: Path
+) -> None:
+    write(workspace, "AGENTS.md")
+    # SARIF を設定ファイルの位置へ出力し、ログ用の2回目の検査だけを失敗させる。
+    status, outputs, log = run_action(action, workspace, sarif_file=".agents-md-lint.toml")
+    assert "SARIF を出力しました" in log
+    assert (status, outputs) == (2, {"exit-code": "2", "sarif-path": ""})
+
+
 def test_action_passes_age_and_config(action: dict[str, Any], workspace: Path) -> None:
     write(workspace, "AGENTS.md", "更新日: 2020-01-01\n")
     write(workspace, "strict.toml", '[severity]\nS003 = "error"\n')

@@ -80,23 +80,44 @@ runs:
           true | false) ;;
           *) echo "::error::fail-on-error は true または false を指定してください"; code=2 ;;
         esac
+        # 改行を含む値は GITHUB_OUTPUT とログのコマンドへ行を追加できるため、値を表示せずに拒否する。
+        case "$LINT_SARIF_FILE" in
+          *$'\n'* | *$'\r'*) echo "::error::sarif-file に改行を含めることはできません"; code=2 ;;
+        esac
 
         if [ "$code" -eq 0 ] && { [ -n "$LINT_SARIF_FILE" ] || [ "$LINT_FORMAT" = sarif ]; }; then
           target="${LINT_SARIF_FILE:-agents-md-lint.sarif}"
-          mkdir -p -- "$(dirname -- "$target")"
-          run_lint sarif > "$target" || code=$?
-          # 途中で失敗した不完全なファイルをアップロードさせない。
-          if [ "$code" -le 1 ] && [ -s "$target" ]; then
-            sarif="$target"
-            echo "SARIF を出力しました: $target"
-          else
-            rm -f -- "$target"
+          # 出力先の問題は error の指摘（1）と区別し、実行エラー（2）にする。
+          if ! mkdir -p -- "$(dirname -- "$target")"; then
+            echo "::error::sarif-file の親ディレクトリを作成できません"
             code=2
+          elif [ -d "$target" ]; then
+            echo "::error::sarif-file にはディレクトリではなくファイルを指定してください"
+            code=2
+          elif ! tmp="$(mktemp)"; then
+            echo "::error::SARIF の一時ファイルを作成できません"
+            code=2
+          else
+            trap 'rm -f -- "$tmp"' EXIT
+            run_lint sarif > "$tmp" || code=$?
+            # 途中で失敗した不完全なファイルをアップロードさせない。
+            if [ "$code" -gt 1 ] || [ ! -f "$tmp" ] || [ ! -s "$tmp" ]; then
+              code=2
+            # mktemp の権限は 0600 のため、umask に従う通常のファイルの権限へ戻してから移動する。
+            elif ! chmod "=rw" "$tmp" || ! mv -f -- "$tmp" "$target"; then
+              echo "::error::sarif-file に書き込めません"
+              code=2
+            else
+              sarif="$target"
+              echo "SARIF を出力しました: $target"
+            fi
           fi
         fi
         if [ "$code" -ne 2 ] && [ "$LINT_FORMAT" != sarif ]; then
           code=0
           run_lint "$LINT_FORMAT" || code=$?
+          # 実行エラーと同時に SARIF のパスを返さない。
+          if [ "$code" -gt 1 ]; then sarif=""; fi
         fi
 
         {
