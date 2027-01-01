@@ -4,7 +4,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from agents_md_lint import REPOSITORY_URI, TOOL_NAME, __version__
-from agents_md_lint.catalog import CATALOG, DEFAULT_LANG, UI, Lang, render
+from agents_md_lint.catalog import CATALOG, DEFAULT_LANG, UI, Lang, render, validate_lang
 from agents_md_lint.core import Finding
 
 SCHEMA_URI = "https://json.schemastore.org/sarif-2.1.0.json"
@@ -57,6 +57,7 @@ def to_sarif(
     findings: list[Finding], root: Path, *, lang: Lang = DEFAULT_LANG
 ) -> dict[str, object]:
     """root と lang には、lint に渡した値と同じものを渡す。"""
+    lang = validate_lang(lang)
     root = root.resolve()
     base_root = root.parent if root.is_file() else root
     current = Path.cwd().resolve()

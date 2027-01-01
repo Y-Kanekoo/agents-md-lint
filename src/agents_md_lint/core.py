@@ -24,6 +24,7 @@ from agents_md_lint.catalog import (
     Severity,
     Text,
     render,
+    validate_lang,
 )
 
 Emit = Callable[[str, Path, int, dict[str, object], Severity | None], None]
@@ -259,6 +260,7 @@ def lint(
     *,
     lang: Lang = DEFAULT_LANG,
 ) -> list[Finding]:
+    lang = validate_lang(lang)
     config = config or Config()
     root = root.resolve()
     base_root = root.parent if root.is_file() else root

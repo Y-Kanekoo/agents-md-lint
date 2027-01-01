@@ -10,12 +10,21 @@ DEFAULT_LANG: Final[Lang] = (
 )
 
 
+def validate_lang(lang: str) -> Lang:
+    """型検査を通らない呼び出しのために、実行時にも対応言語かを確かめる。"""
+    if isinstance(lang, str):
+        for supported in LANGS:
+            if lang == supported:
+                return supported
+    raise ValueError(f"unsupported language: {lang!r}")
+
+
 class Text(NamedTuple):
     en: str
     ja: str
 
     def get(self, lang: Lang) -> str:
-        return self.en if lang == "en" else self.ja
+        return self.en if validate_lang(lang) == "en" else self.ja
 
 
 class Rule(NamedTuple):
@@ -279,7 +288,7 @@ class LocalizedError(Exception):
         super().__init__(self.localized(DEFAULT_LANG))
 
     def localized(self, lang: Lang) -> str:
-        return render(UI[self.key], lang, **self.values)
+        return render(UI[self.key], validate_lang(lang), **self.values)
 
 
 class LocalizedValueError(LocalizedError, ValueError):

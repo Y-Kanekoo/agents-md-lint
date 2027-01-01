@@ -8,7 +8,7 @@ import re
 import subprocess
 import sys
 import tomllib
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path, PureWindowsPath
 from string import Formatter
 from typing import Any
@@ -196,6 +196,21 @@ def test_default_language_is_the_same_everywhere(workspace: Path) -> None:
     write_files(workspace, CASES["C001"])
     text = "\n".join(strings(to_sarif(lint(workspace), workspace)))
     assert not JAPANESE.search(text)
+
+
+@pytest.mark.parametrize("lang", ["", "fr", "EN", "en-US", "english", "en\nja", None, ["en"]])
+def test_unsupported_language_is_rejected(workspace: Path, lang: Any) -> None:
+    """型検査を通らない呼び出しでも、別の言語や不正な SARIF を黙って返さない。"""
+    calls: list[Callable[[], object]] = [
+        lambda: lint(workspace, lang=lang),  # 指摘が0件でも検査する。
+        lambda: to_sarif([], workspace, lang=lang),
+        lambda: UI["error"].get(lang),
+        lambda: LocalizedValueError("max_age_days").localized(lang),
+    ]
+    for call in calls:
+        with pytest.raises(ValueError, match="^unsupported language: ") as error:
+            call()
+        assert str(error.value).endswith(repr(lang))
 
 
 def test_language_changes_only_wording(workspace: Path) -> None:
