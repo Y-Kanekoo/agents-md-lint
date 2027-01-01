@@ -25,6 +25,7 @@ INPUT_DEFAULTS = {
     "config": "",
     "sarif-file": "",
     "fail-on-error": "true",
+    "lang": "en",
 }
 
 
@@ -87,7 +88,7 @@ def test_result_maps_rule_severity_and_location(
     workspace: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     write(workspace, "AGENTS.md", f"{CONFLICT}`絵😀` `absent.md`\n")
-    data = sarif(capsys, code=1)
+    data = sarif(capsys, "--lang", "ja", code=1)
     rules = data["runs"][0]["tool"]["driver"]["rules"]
     conflict, missing = data["runs"][0]["results"]
     assert (conflict["ruleId"], conflict["level"]) == ("C001", "error")
@@ -214,7 +215,7 @@ def test_uri_is_percent_encoded_and_output_is_ascii(
 
 
 def test_execution_error_writes_no_sarif(capsys: pytest.CaptureFixture[str]) -> None:
-    assert main(["missing", "--format", "sarif"]) == 2
+    assert main(["missing", "--format", "sarif", "--lang", "ja"]) == 2
     captured = capsys.readouterr()
     assert captured.out == ""
     assert "実行できません" in captured.err
@@ -308,7 +309,7 @@ def test_action_exit_code(
     code: str,
 ) -> None:
     write(workspace, "AGENTS.md", content)
-    result = run_action(action, workspace, fail_on_error=fail_on_error)
+    result = run_action(action, workspace, fail_on_error=fail_on_error, lang="ja")
     assert result[:2] == (status, {"exit-code": code, "sarif-path": ""})
     assert ("エラー C001" in result[2]) == (content == CONFLICT)
 
@@ -316,7 +317,7 @@ def test_action_exit_code(
 def test_action_writes_sarif_even_when_failing(action: dict[str, Any], workspace: Path) -> None:
     write(workspace, "AGENTS.md", CONFLICT)
     target = "out dir/result.sarif"
-    status, outputs, log = run_action(action, workspace, sarif_file=target)
+    status, outputs, log = run_action(action, workspace, sarif_file=target, lang="ja")
     assert (status, outputs) == (1, {"exit-code": "1", "sarif-path": target})
     assert "エラー C001" in log
     data = json.loads((workspace / target).read_text(encoding="utf-8"))
@@ -360,7 +361,7 @@ def test_action_rejects_directory_as_sarif_file(
     write(workspace, "AGENTS.md", CONFLICT)
     (workspace / "existing").mkdir()
     status, outputs, log = run_action(
-        action, workspace, sarif_file=target, format=log_format, fail_on_error="false"
+        action, workspace, sarif_file=target, format=log_format, fail_on_error="false", lang="ja"
     )
     assert (status, outputs) == (2, {"exit-code": "2", "sarif-path": ""})
     assert "::error::sarif-file にはディレクトリではなく" in log
@@ -372,7 +373,9 @@ def test_action_reports_uncreatable_sarif_parent(
     action: dict[str, Any], workspace: Path, target: str
 ) -> None:
     write(workspace, "AGENTS.md", CONFLICT)
-    status, outputs, log = run_action(action, workspace, sarif_file=target, fail_on_error="false")
+    status, outputs, log = run_action(
+        action, workspace, sarif_file=target, fail_on_error="false", lang="ja"
+    )
     assert (status, outputs) == (2, {"exit-code": "2", "sarif-path": ""})
     assert "::error::sarif-file の親ディレクトリを作成できません" in log
     assert (workspace / "AGENTS.md").read_text(encoding="utf-8") == CONFLICT
@@ -382,7 +385,7 @@ def test_action_reports_unwritable_sarif_file(action: dict[str, Any], workspace:
     write(workspace, "AGENTS.md", CONFLICT)
     # 末尾が / の存在しないパスへは、root で実行しても移動できない。
     status, outputs, log = run_action(
-        action, workspace, sarif_file="missing/", fail_on_error="false"
+        action, workspace, sarif_file="missing/", fail_on_error="false", lang="ja"
     )
     assert (status, outputs) == (2, {"exit-code": "2", "sarif-path": ""})
     assert "::error::sarif-file に書き込めません" in log
@@ -395,7 +398,9 @@ def test_action_rejects_newline_in_sarif_file(
 ) -> None:
     write(workspace, "AGENTS.md", CONFLICT)
     target = f"out.sarif{newline}exit-code=0{newline}::warning::injected"
-    status, outputs, log = run_action(action, workspace, sarif_file=target, fail_on_error="false")
+    status, outputs, log = run_action(
+        action, workspace, sarif_file=target, fail_on_error="false", lang="ja"
+    )
     assert (status, outputs) == (2, {"exit-code": "2", "sarif-path": ""})
     # 辞書では重複した行を検出できないため、ファイル全体も確認する。
     assert (workspace / "github_output").read_bytes() == b"exit-code=2\nsarif-path=\n"
@@ -429,7 +434,9 @@ def test_action_clears_sarif_path_when_log_run_fails(
 ) -> None:
     write(workspace, "AGENTS.md")
     # SARIF を設定ファイルの位置へ出力し、ログ用の2回目の検査だけを失敗させる。
-    status, outputs, log = run_action(action, workspace, sarif_file=".agents-md-lint.toml")
+    status, outputs, log = run_action(
+        action, workspace, sarif_file=".agents-md-lint.toml", lang="ja"
+    )
     assert "SARIF を出力しました" in log
     assert (status, outputs) == (2, {"exit-code": "2", "sarif-path": ""})
 
@@ -449,3 +456,45 @@ def test_action_does_not_execute_untrusted_input(action: dict[str, Any], workspa
     assert run_action(action, workspace)[0] == 0
     assert not (workspace / "module-executed").exists()
     assert not (workspace / "input-executed").exists()
+
+
+def test_action_defaults_to_english(action: dict[str, Any], workspace: Path) -> None:
+    write(workspace, "AGENTS.md", CONFLICT)
+    status, _, log = run_action(action, workspace, sarif_file="out.sarif")
+    assert status == 1 and log.isascii()
+    assert "Wrote SARIF: out.sarif" in log and "error C001" in log
+    data = json.loads((workspace / "out.sarif").read_text(encoding="utf-8"))
+    assert data["runs"][0]["language"] == "en"
+
+
+@pytest.mark.parametrize("lang", ["", "fr", "EN", "en\n::warning::injected"])
+def test_action_rejects_unknown_language(
+    action: dict[str, Any], workspace: Path, lang: str
+) -> None:
+    write(workspace, "AGENTS.md", CONFLICT)
+    status, _, log = run_action(action, workspace, lang=lang, sarif_file="out.sarif")
+    assert status == 2
+    assert (workspace / "github_output").read_bytes() == b"exit-code=2\nsarif-path=\n"
+    assert log == "::error::lang must be en or ja\n"
+    assert not (workspace / "out.sarif").exists()
+
+
+@pytest.mark.parametrize(
+    ("overrides", "expected"),
+    [
+        ({"format": "xml"}, "::error::format must be"),
+        ({"fail_on_error": "yes"}, "::error::fail-on-error must be"),
+        ({"sarif_file": "a\nb"}, "::error::sarif-file must not contain newlines"),
+        ({"sarif_file": "AGENTS.md/a"}, "::error::Cannot create the parent directory"),
+        ({"sarif_file": "."}, "::error::sarif-file must be a file"),
+        ({"sarif_file": "missing/"}, "::error::Cannot write sarif-file"),
+        ({"path": "missing"}, "Could not run the checks: path does not exist"),
+    ],
+)
+def test_action_errors_are_english(
+    action: dict[str, Any], workspace: Path, overrides: dict[str, str], expected: str
+) -> None:
+    write(workspace, "AGENTS.md", CONFLICT)
+    status, _, log = run_action(action, workspace, **overrides)
+    assert status == 2
+    assert expected in log and log.isascii()

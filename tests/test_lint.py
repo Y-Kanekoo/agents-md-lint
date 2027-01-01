@@ -177,22 +177,22 @@ def test_bad_config(tmp_path: Path, content: str) -> None:
 
 def test_cli(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     write(tmp_path, "AGENTS.md", "must deploy\nnever deploy\n")
-    assert main([str(tmp_path)]) == 1
+    assert main([str(tmp_path), "--lang", "ja"]) == 1
     assert "エラー C001" in capsys.readouterr().out
     assert main([str(tmp_path), "--format", "json"]) == 1
     data = json.loads(capsys.readouterr().out)
     assert data[0]["rule_id"] == "C001" and data[0]["hint"]
     write(tmp_path, "AGENTS.md", "`absent.md`\n")
-    assert main([str(tmp_path)]) == 0
+    assert main([str(tmp_path), "--lang", "ja"]) == 0
     assert "警告 S001" in capsys.readouterr().out
     write(tmp_path, "AGENTS.md", "")
-    assert main([str(tmp_path / "AGENTS.md")]) == 0
+    assert main([str(tmp_path / "AGENTS.md"), "--lang", "ja"]) == 0
     assert "指摘はありません" in capsys.readouterr().out
-    assert main([str(tmp_path), "--max-age-days", "-1"]) == 2
+    assert main([str(tmp_path), "--max-age-days", "-1", "--lang", "ja"]) == 2
     assert "0以上" in capsys.readouterr().err
     assert main([str(tmp_path / "missing"), "--format", "json"]) == 2
     assert "error" in json.loads(capsys.readouterr().out)
-    assert main([str(tmp_path), "--config", str(tmp_path / "missing.toml")]) == 2
+    assert main([str(tmp_path), "--config", str(tmp_path / "missing.toml"), "--lang", "ja"]) == 2
     assert "実行できません" in capsys.readouterr().err
 
 

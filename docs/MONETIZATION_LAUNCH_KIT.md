@@ -13,7 +13,7 @@ This is the plan for a free OSS core with paid rule packs and team CI features. 
 | # | 条件 | 理由 | 担当 |
 | --- | --- | --- | --- |
 | G1 | 配布名と action 名を決める | `agents-md-lint` は、PyPI でも GitHub Marketplace でも別作者が使用済み。用途も近く、混同される | 人間 |
-| G2 | 指摘メッセージを英語でも出力する | 現在、`message` と `hint` は日本語だけ。英語圏の利用者には内容が伝わらない | 開発 |
+| G2 | 指摘メッセージを英語でも出力する | 英語圏の利用者に内容が伝わるようにする。**実装済み**（既定は英語、`--lang ja` で日本語） | 開発 |
 | G3 | 実際の GitHub ランナーで action を確認する | テストはローカルの bash で action の処理を実行しているだけで、GitHub 上では未検証 | 人間 |
 | G4 | PyPI とタグを公開する | 固定できるバージョンがないと、CI に安心して導入できない | 人間 |
 | G5 | 有料版の成果物を完成させる | 存在しない機能を販売しない | 開発 |

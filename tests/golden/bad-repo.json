@@ -1,0 +1,194 @@
+[
+  {
+    "rule_id": "D001",
+    "severity": "warning",
+    "file": "AGENTS.md",
+    "line": 2,
+    "message": "指定 npm とロックファイル pnpm が一致しません",
+    "hint": "指定とロックファイルを統一してください"
+  },
+  {
+    "rule_id": "C002",
+    "severity": "error",
+    "file": "AGENTS.md",
+    "line": 3,
+    "message": "AGENTS.md:2 の「npm」と「pnpm」が衝突します",
+    "hint": "適用対象を明示するか指示を統一してください"
+  },
+  {
+    "rule_id": "C001",
+    "severity": "error",
+    "file": "AGENTS.md",
+    "line": 5,
+    "message": "AGENTS.md:4 の「必須」と「禁止」が衝突します",
+    "hint": "適用対象を明示するか指示を統一してください"
+  },
+  {
+    "rule_id": "C003",
+    "severity": "error",
+    "file": "AGENTS.md",
+    "line": 7,
+    "message": "AGENTS.md:6 の「ja」と「en」が衝突します",
+    "hint": "適用対象を明示するか指示を統一してください"
+  },
+  {
+    "rule_id": "C002",
+    "severity": "error",
+    "file": "AGENTS.md",
+    "line": 8,
+    "message": "AGENTS.md:3 の「pnpm」と「npm」が衝突します",
+    "hint": "適用対象を明示するか指示を統一してください"
+  },
+  {
+    "rule_id": "D001",
+    "severity": "warning",
+    "file": "AGENTS.md",
+    "line": 8,
+    "message": "指定 npm とロックファイル pnpm が一致しません",
+    "hint": "指定とロックファイルを統一してください"
+  },
+  {
+    "rule_id": "C002",
+    "severity": "error",
+    "file": "AGENTS.md",
+    "line": 9,
+    "message": "AGENTS.md:3 の「pnpm」と「npm」が衝突します",
+    "hint": "適用対象を明示するか指示を統一してください"
+  },
+  {
+    "rule_id": "C004",
+    "severity": "error",
+    "file": "AGENTS.md",
+    "line": 9,
+    "message": "AGENTS.md:8 の「npm run test」と「npm run verify」が衝突します",
+    "hint": "適用対象を明示するか指示を統一してください"
+  },
+  {
+    "rule_id": "D001",
+    "severity": "warning",
+    "file": "AGENTS.md",
+    "line": 9,
+    "message": "指定 npm とロックファイル pnpm が一致しません",
+    "hint": "指定とロックファイルを統一してください"
+  },
+  {
+    "rule_id": "S002",
+    "severity": "warning",
+    "file": "AGENTS.md",
+    "line": 9,
+    "message": "npm run verify の定義が見つかりません",
+    "hint": "スクリプト・依存宣言・ターゲットを確認してください"
+  },
+  {
+    "rule_id": "S001",
+    "severity": "warning",
+    "file": "AGENTS.md",
+    "line": 10,
+    "message": "参照先 docs/missing.md が存在しません",
+    "hint": "指示書からの相対パスを修正するか参照先を用意してください"
+  },
+  {
+    "rule_id": "S003",
+    "severity": "warning",
+    "file": "AGENTS.md",
+    "line": 11,
+    "message": "日付 2020-01-01 が365日より古いです",
+    "hint": "内容を再確認して日付を更新してください"
+  },
+  {
+    "rule_id": "S004",
+    "severity": "warning",
+    "file": "AGENTS.md",
+    "line": 12,
+    "message": "非推奨語「old-example-model」があります",
+    "hint": "現在有効な表現に更新してください"
+  },
+  {
+    "rule_id": "D002",
+    "severity": "warning",
+    "file": "AGENTS.md",
+    "line": 13,
+    "message": "pytest に対応する設定が見つかりません",
+    "hint": "設定ファイルまたは依存宣言を確認してください"
+  },
+  {
+    "rule_id": "D003",
+    "severity": "warning",
+    "file": "AGENTS.md",
+    "line": 15,
+    "message": "構成表の src が存在しません",
+    "hint": "構成表を現在のディレクトリに合わせてください"
+  },
+  {
+    "rule_id": "D003",
+    "severity": "warning",
+    "file": "AGENTS.md",
+    "line": 16,
+    "message": "構成表の obsolete が存在しません",
+    "hint": "構成表を現在のディレクトリに合わせてください"
+  },
+  {
+    "rule_id": "C002",
+    "severity": "warning",
+    "file": "child/AGENTS.md",
+    "line": 2,
+    "message": "AGENTS.md:2 の「npm」と「yarn」が衝突します",
+    "hint": "適用対象を明示するか指示を統一してください"
+  },
+  {
+    "rule_id": "C002",
+    "severity": "warning",
+    "file": "child/AGENTS.md",
+    "line": 2,
+    "message": "AGENTS.md:3 の「pnpm」と「yarn」が衝突します",
+    "hint": "適用対象を明示するか指示を統一してください"
+  },
+  {
+    "rule_id": "C002",
+    "severity": "warning",
+    "file": "child/AGENTS.md",
+    "line": 2,
+    "message": "AGENTS.md:8 の「npm」と「yarn」が衝突します",
+    "hint": "適用対象を明示するか指示を統一してください"
+  },
+  {
+    "rule_id": "C002",
+    "severity": "warning",
+    "file": "child/AGENTS.md",
+    "line": 2,
+    "message": "AGENTS.md:9 の「npm」と「yarn」が衝突します",
+    "hint": "適用対象を明示するか指示を統一してください"
+  },
+  {
+    "rule_id": "D001",
+    "severity": "warning",
+    "file": "child/AGENTS.md",
+    "line": 2,
+    "message": "指定 yarn とロックファイル pnpm が一致しません",
+    "hint": "指定とロックファイルを統一してください"
+  },
+  {
+    "rule_id": "K002",
+    "severity": "warning",
+    "file": "skills/broken/SKILL.md",
+    "line": 2,
+    "message": "name=mismatch とディレクトリ名が異なります",
+    "hint": "name をディレクトリ名に合わせてください"
+  },
+  {
+    "rule_id": "K003",
+    "severity": "warning",
+    "file": "skills/broken/SKILL.md",
+    "line": 3,
+    "message": "description は10〜1024文字が目安です",
+    "hint": "説明の長さを調整してください"
+  },
+  {
+    "rule_id": "S001",
+    "severity": "warning",
+    "file": "skills/broken/SKILL.md",
+    "line": 5,
+    "message": "参照先 helper.py が存在しません",
+    "hint": "指示書からの相対パスを修正するか参照先を用意してください"
+  }
+]

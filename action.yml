@@ -32,6 +32,10 @@ inputs:
     description: "Fail the step on error findings. Execution errors always fail / error の指摘で失敗させるか"
     required: false
     default: "true"
+  lang:
+    description: "Language of messages: en or ja / 表示言語"
+    required: false
+    default: "en"
 
 outputs:
   exit-code:
@@ -62,9 +66,12 @@ runs:
         LINT_CONFIG: ${{ inputs.config }}
         LINT_SARIF_FILE: ${{ inputs.sarif-file }}
         LINT_FAIL_ON_ERROR: ${{ inputs.fail-on-error }}
+        LINT_LANG: ${{ inputs.lang }}
       run: |
+        # 英語、日本語の順に文言を受け取り、片方だけを表示する。
+        say() { if [ "$LINT_LANG" = ja ]; then printf '%s\n' "$2"; else printf '%s\n' "$1"; fi; }
         run_lint() {
-          local args=("--format=$1" "--max-age-days=$LINT_MAX_AGE_DAYS")
+          local args=("--format=$1" "--max-age-days=$LINT_MAX_AGE_DAYS" "--lang=$LINT_LANG")
           if [ -n "$LINT_CONFIG" ]; then args+=("--config=$LINT_CONFIG"); fi
           # -P で、検査対象のリポジトリにある同名モジュールの読み込みを防ぐ。
           PYTHONPATH="$LINT_SOURCE" PYTHONUTF8=1 "$LINT_PYTHON" -P -m agents_md_lint "${args[@]}" -- "$LINT_PATH"
@@ -72,30 +79,35 @@ runs:
 
         code=0
         sarif=""
+        # 値は表示しない。改行を含む値でログのコマンドを追加させないため。
+        case "$LINT_LANG" in
+          en | ja) ;;
+          *) echo "::error::lang must be en or ja"; code=2 ;;
+        esac
         case "$LINT_FORMAT" in
           text | json | sarif) ;;
-          *) echo "::error::format は text、json、sarif のいずれかを指定してください"; code=2 ;;
+          *) say "::error::format must be text, json or sarif" "::error::format は text、json、sarif のいずれかを指定してください"; code=2 ;;
         esac
         case "$LINT_FAIL_ON_ERROR" in
           true | false) ;;
-          *) echo "::error::fail-on-error は true または false を指定してください"; code=2 ;;
+          *) say "::error::fail-on-error must be true or false" "::error::fail-on-error は true または false を指定してください"; code=2 ;;
         esac
         # 改行を含む値は GITHUB_OUTPUT とログのコマンドへ行を追加できるため、値を表示せずに拒否する。
         case "$LINT_SARIF_FILE" in
-          *$'\n'* | *$'\r'*) echo "::error::sarif-file に改行を含めることはできません"; code=2 ;;
+          *$'\n'* | *$'\r'*) say "::error::sarif-file must not contain newlines" "::error::sarif-file に改行を含めることはできません"; code=2 ;;
         esac
 
         if [ "$code" -eq 0 ] && { [ -n "$LINT_SARIF_FILE" ] || [ "$LINT_FORMAT" = sarif ]; }; then
           target="${LINT_SARIF_FILE:-agents-md-lint.sarif}"
           # 出力先の問題は error の指摘（1）と区別し、実行エラー（2）にする。
           if ! mkdir -p -- "$(dirname -- "$target")"; then
-            echo "::error::sarif-file の親ディレクトリを作成できません"
+            say "::error::Cannot create the parent directory of sarif-file" "::error::sarif-file の親ディレクトリを作成できません"
             code=2
           elif [ -d "$target" ]; then
-            echo "::error::sarif-file にはディレクトリではなくファイルを指定してください"
+            say "::error::sarif-file must be a file, not a directory" "::error::sarif-file にはディレクトリではなくファイルを指定してください"
             code=2
           elif ! tmp="$(mktemp)"; then
-            echo "::error::SARIF の一時ファイルを作成できません"
+            say "::error::Cannot create a temporary file for SARIF" "::error::SARIF の一時ファイルを作成できません"
             code=2
           else
             trap 'rm -f -- "$tmp"' EXIT
@@ -105,11 +117,11 @@ runs:
               code=2
             # mktemp の権限は 0600 のため、umask に従う通常のファイルの権限へ戻してから移動する。
             elif ! chmod "=rw" "$tmp" || ! mv -f -- "$tmp" "$target"; then
-              echo "::error::sarif-file に書き込めません"
+              say "::error::Cannot write sarif-file" "::error::sarif-file に書き込めません"
               code=2
             else
               sarif="$target"
-              echo "SARIF を出力しました: $target"
+              say "Wrote SARIF: $target" "SARIF を出力しました: $target"
             fi
           fi
         fi

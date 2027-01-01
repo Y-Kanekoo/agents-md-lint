@@ -12,21 +12,25 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, date, datetime
 from pathlib import Path
 
+from agents_md_lint import TOOL_NAME
+from agents_md_lint.catalog import (
+    CATALOG,
+    DEFAULT_LANG,
+    FORBIDDEN,
+    REQUIRED,
+    Lang,
+    LocalizedTypeError,
+    LocalizedValueError,
+    Severity,
+    Text,
+    render,
+    validate_lang,
+)
+
+Emit = Callable[[str, Path, int, dict[str, object], Severity | None], None]
+# 互換のため残す。説明は既定の言語。
 RULES = {
-    "C001": ("error", "必須・禁止の矛盾"),
-    "C002": ("error", "パッケージマネージャ指定の矛盾"),
-    "C003": ("error", "出力言語指定の矛盾"),
-    "C004": ("error", "テストコマンド指定の矛盾"),
-    "S001": ("warning", "参照パスが存在しない"),
-    "S002": ("warning", "コマンドの定義が見つからない"),
-    "S003": ("warning", "記載日付が古い"),
-    "S004": ("warning", "非推奨語を使用している"),
-    "D001": ("warning", "ロックファイルと指定が一致しない"),
-    "D002": ("warning", "フレームワーク・言語の設定が見つからない"),
-    "D003": ("warning", "構成表のディレクトリが存在しない"),
-    "K001": ("error", "必須フロントマターがない"),
-    "K002": ("warning", "スキル名とディレクトリ名が一致しない"),
-    "K003": ("warning", "description の長さが範囲外"),
+    rule_id: (rule.severity, rule.summary.get(DEFAULT_LANG)) for rule_id, rule in CATALOG.items()
 }
 DEFAULT_EXCLUDES = {
     ".git",
@@ -60,6 +64,7 @@ LOCKS = {
     "poetry.lock": "poetry",
     "Pipfile.lock": "pip",
 }
+DISABLE_COMMENT = f"{TOOL_NAME}-disable-next-line"
 COMMAND = re.compile(r"\b(npm run|pnpm(?: run)?|yarn(?: run)?|uv run|make|just)\s+([\w:.-]+)")
 
 
@@ -89,18 +94,18 @@ class Config:
             data = tomllib.load(stream)
         allowed = {"disabled_rules", "severity", "deprecated_terms", "exclude"}
         if set(data) - allowed:
-            raise ValueError("未知の設定項目があります")
+            raise LocalizedValueError("unknown_key")
         for key in ("disabled_rules", "deprecated_terms", "exclude"):
             value = data.get(key, [])
             if not isinstance(value, list) or not all(isinstance(x, str) for x in value):
-                raise ValueError(f"{key} は文字列の配列で指定してください")
+                raise LocalizedValueError("not_string_list", key=key)
         severity = data.get("severity", {})
         if not isinstance(severity, dict) or any(
             v not in ("error", "warning") for v in severity.values()
         ):
-            raise ValueError("severity は error または warning を指定してください")
+            raise LocalizedValueError("bad_severity")
         if (set(data.get("disabled_rules", [])) | set(severity)) - RULES.keys():
-            raise ValueError("未知のルールIDがあります")
+            raise LocalizedValueError("unknown_rule")
         return cls(**data)
 
 
@@ -122,7 +127,7 @@ def read_mapping(path: Path) -> dict[str, object]:
         with path.open("rb") as stream:
             data = tomllib.load(stream)
     if not isinstance(data, dict):
-        raise TypeError(f"設定ファイルはオブジェクトで指定してください: {path}")
+        raise LocalizedTypeError("not_object", path=path)
     return data
 
 
@@ -243,43 +248,55 @@ def extract(path: Path, number: int, line: str) -> list[Instruction]:
     if match:
         subject = re.sub(r"[\s`。.!]+", "", match[1]).lower()
         subject = re.sub(r"(?:する|を実行)$", "", subject)
-        add("polarity", subject, "禁止" if forbidden or japanese else "必須")
+        add("polarity", subject, "forbidden" if forbidden or japanese else "required")
     return result
 
 
 def lint(
-    root: Path, config: Config | None = None, max_age_days: int = 365, today: date | None = None
+    root: Path,
+    config: Config | None = None,
+    max_age_days: int = 365,
+    today: date | None = None,
+    *,
+    lang: Lang = DEFAULT_LANG,
 ) -> list[Finding]:
+    lang = validate_lang(lang)
     config = config or Config()
     root = root.resolve()
     base_root = root.parent if root.is_file() else root
     today = today or datetime.now(tz=UTC).astimezone().date()
-    findings: list[Finding] = []
+    findings: list[tuple[tuple[str, ...], Finding]] = []
     instructions: list[Instruction] = []
     contents: dict[Path, list[str]] = {}
 
     def emit(
-        rule: str, path: Path, number: int, message: str, hint: str, severity: str | None = None
+        rule: str,
+        path: Path,
+        number: int,
+        values: dict[str, object],
+        severity: Severity | None = None,
     ) -> None:
         lines = contents[path]
         if rule in config.disabled_rules:
             return
         if number > 1:
             suppression = re.search(
-                r"<!--\s*agents-md-lint-disable-next-line\s+([A-Z0-9 ,]+)\s*-->", lines[number - 2]
+                rf"<!--\s*{DISABLE_COMMENT}\s+([A-Z0-9 ,]+)\s*-->", lines[number - 2]
             )
             if suppression and rule in re.split(r"[ ,]+", suppression[1].strip()):
                 return
-        findings.append(
-            Finding(
-                rule,
-                config.severity.get(rule, severity or RULES[rule][0]),
-                path.relative_to(base_root).as_posix(),
-                number,
-                message,
-                hint,
-            )
+        text = CATALOG[rule]
+        finding = Finding(
+            rule,
+            config.severity.get(rule, severity or text.severity),
+            path.relative_to(base_root).as_posix(),
+            number,
+            render(text.message, lang, **values),
+            text.hint.get(lang),
         )
+        # 文言で並べると、表示言語や文面の修正で順序が変わる。翻訳しない値だけをキーにする。
+        key = tuple(str(value) for value in values.values() if not isinstance(value, Text))
+        findings.append((key, finding))
 
     for path in discover(root, config):
         lines = path.read_text(encoding="utf-8").splitlines()
@@ -293,7 +310,7 @@ def lint(
                 fenced = not fenced
                 tree_stack = []
                 continue
-            if "agents-md-lint-disable-next-line" in line:
+            if DISABLE_COMMENT in line:
                 continue
             if not fenced:
                 instructions.extend(extract(path, number, line))
@@ -312,7 +329,8 @@ def lint(
             if not fenced:
                 _check_frameworks(path, number, line, base, emit)
     _check_cross_file(instructions, base_root, emit)
-    return sorted(findings, key=lambda item: (item.file, item.line, item.rule_id, item.message))
+    findings.sort(key=lambda item: (item[1].file, item[1].line, item[1].rule_id, item[0]))
+    return [finding for _, finding in findings]
 
 
 def _check_deprecated_terms(
@@ -320,19 +338,12 @@ def _check_deprecated_terms(
     number: int,
     line: str,
     deprecated_terms: list[str],
-    emit: Callable[[str, Path, int, str, str, str | None], None],
+    emit: Emit,
 ) -> None:
     """非推奨語（S004）を検査する。"""
     for token in deprecated_terms:
         if token.casefold() in line.casefold():
-            emit(
-                "S004",
-                path,
-                number,
-                f"非推奨語「{token}」があります",
-                "現在有効な表現に更新してください",
-                None,
-            )
+            emit("S004", path, number, {"term": token}, None)
 
 
 def _check_stale_dates(
@@ -341,7 +352,7 @@ def _check_stale_dates(
     line: str,
     today: date,
     max_age_days: int,
-    emit: Callable[[str, Path, int, str, str, str | None], None],
+    emit: Emit,
 ) -> None:
     """日付の鮮度（S003）を検査する。"""
     for match in re.finditer(r"\b(\d{4})[-/](\d{2})[-/](\d{2})\b", line):
@@ -350,14 +361,7 @@ def _check_stale_dates(
         except ValueError:
             continue
         if (today - recorded).days > max_age_days:
-            emit(
-                "S003",
-                path,
-                number,
-                f"日付 {match[0]} が{max_age_days}日より古いです",
-                "内容を再確認して日付を更新してください",
-                None,
-            )
+            emit("S003", path, number, {"date": match[0], "days": max_age_days}, None)
 
 
 def _check_commands(
@@ -365,19 +369,12 @@ def _check_commands(
     number: int,
     line: str,
     base: Path,
-    emit: Callable[[str, Path, int, str, str, str | None], None],
+    emit: Emit,
 ) -> None:
     """コマンドの定義（S002）を検査する。"""
     for match in COMMAND.finditer(line):
         if not command_exists(base, match[1], match[2]):
-            emit(
-                "S002",
-                path,
-                number,
-                f"{match[0]} の定義が見つかりません",
-                "スクリプト・依存宣言・ターゲットを確認してください",
-                None,
-            )
+            emit("S002", path, number, {"command": match[0]}, None)
 
 
 def _check_references(
@@ -385,7 +382,7 @@ def _check_references(
     number: int,
     line: str,
     base: Path,
-    emit: Callable[[str, Path, int, str, str, str | None], None],
+    emit: Emit,
 ) -> None:
     """参照パスの存在（S001）を検査する。"""
     paths = re.findall(r"\[[^\]]*\]\(([^)#]+)(?:#[^)]*)?\)", line)
@@ -402,14 +399,7 @@ def _check_references(
         ):
             continue
         if not (path.parent / reference).exists() and not (base / reference).exists():
-            emit(
-                "S001",
-                path,
-                number,
-                f"参照先 {reference} が存在しません",
-                "指示書からの相対パスを修正するか参照先を用意してください",
-                None,
-            )
+            emit("S001", path, number, {"reference": reference}, None)
 
 
 def _check_tree_directory(
@@ -417,18 +407,11 @@ def _check_tree_directory(
     number: int,
     base: Path,
     relative: Path,
-    emit: Callable[[str, Path, int, str, str, str | None], None],
+    emit: Emit,
 ) -> None:
     """構成表のディレクトリの存在（D003）を検査する。"""
     if not (base / relative).is_dir():
-        emit(
-            "D003",
-            path,
-            number,
-            f"構成表の {relative} が存在しません",
-            "構成表を現在のディレクトリに合わせてください",
-            None,
-        )
+        emit("D003", path, number, {"directory": relative.as_posix()}, None)
 
 
 def _check_frameworks(
@@ -436,7 +419,7 @@ def _check_frameworks(
     number: int,
     line: str,
     base: Path,
-    emit: Callable[[str, Path, int, str, str, str | None], None],
+    emit: Emit,
 ) -> None:
     """フレームワーク・言語の設定（D002）を検査する。"""
     for framework, markers in {
@@ -459,20 +442,20 @@ def _check_frameworks(
                 for marker in markers
             )
             if not present:
-                emit(
-                    "D002",
-                    path,
-                    number,
-                    f"{framework} に対応する設定が見つかりません",
-                    "設定ファイルまたは依存宣言を確認してください",
-                    None,
-                )
+                emit("D002", path, number, {"framework": framework}, None)
+
+
+def _display(instruction: Instruction) -> str | Text:
+    """必須・禁止だけを翻訳する。ほかの種類の値は利用者の記述なので、そのまま返す。"""
+    if instruction.kind != "polarity":
+        return instruction.value
+    return REQUIRED if instruction.value == "required" else FORBIDDEN
 
 
 def _check_cross_file(
     instructions: list[Instruction],
     base_root: Path,
-    emit: Callable[[str, Path, int, str, str, str | None], None],
+    emit: Emit,
 ) -> None:
     """ファイル横断の検査（D001、指示の衝突 C001〜C004）を行う。"""
     for index, current in enumerate(instructions):
@@ -488,8 +471,7 @@ def _check_cross_file(
                     "D001",
                     current.path,
                     current.line,
-                    f"指定 {current.value} とロックファイル {', '.join(sorted(actual))} が一致しません",
-                    "指定とロックファイルを統一してください",
+                    {"current": current.value, "actual": ", ".join(sorted(actual))},
                     None,
                 )
         for previous in instructions[:index]:
@@ -517,8 +499,11 @@ def _check_cross_file(
                 rule,
                 current.path,
                 current.line,
-                f"{previous.path.relative_to(base_root)}:{previous.line} の「{previous.value}」と「{current.value}」が衝突します",
-                "適用対象を明示するか指示を統一してください",
+                {
+                    "location": f"{previous.path.relative_to(base_root).as_posix()}:{previous.line}",
+                    "previous": _display(previous),
+                    "current": _display(current),
+                },
                 "warning" if parent_child else None,
             )
 
@@ -526,7 +511,7 @@ def _check_cross_file(
 def _check_skill_frontmatter(
     path: Path,
     lines: list[str],
-    emit: Callable[[str, Path, int, str, str, str | None], None],
+    emit: Emit,
 ) -> None:
     """SKILL.md のフロントマター（K001〜K003）を検査する。"""
     if path.name == "SKILL.md":
@@ -546,30 +531,9 @@ def _check_skill_frontmatter(
                         value = " ".join(s.strip() for s in following if s.startswith((" ", "\t")))
                     metadata[match[1]] = value
                     if match[1] == "name" and value != path.parent.name:
-                        emit(
-                            "K002",
-                            path,
-                            index,
-                            f"name={value} とディレクトリ名が異なります",
-                            "name をディレクトリ名に合わせてください",
-                            None,
-                        )
+                        emit("K002", path, index, {"name": value}, None)
                     if match[1] == "description" and not 10 <= len(value) <= 1024:
-                        emit(
-                            "K003",
-                            path,
-                            index,
-                            "description は10〜1024文字が目安です",
-                            "説明の長さを調整してください",
-                            None,
-                        )
+                        emit("K003", path, index, {}, None)
         for key in ("name", "description"):
             if not metadata.get(key):
-                emit(
-                    "K001",
-                    path,
-                    1,
-                    f"フロントマターに {key} が必要です",
-                    "先頭の --- 内に文字列を記載してください",
-                    None,
-                )
+                emit("K001", path, 1, {"key": key}, None)
