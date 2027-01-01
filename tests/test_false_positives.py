@@ -32,6 +32,7 @@ def rules(root: Path, text: str) -> set[str]:
         "Run `just f`.",
         "Run `cd web && pnpm build`.",
         "```sh\n# make sure it builds\nmake VERSION=1 \n```",
+        "```sh\n# note; make sure it builds\n  # a && just missing\n```",
         # C002・D001: 否定、比較、選択肢。1行目が指定とみなされると、2行目と衝突する。
         "Use pnpm or yarn.\nUse yarn.",
         "Use npm, pnpm, or yarn.\nUse yarn.",
@@ -133,6 +134,7 @@ def test_common_english_is_accepted(tmp_path: Path, text: str) -> None:
         ("Run `pnpm missing`.", "S002"),
         ("```sh\n$ CI=1 make missing\n```", "S002"),
         ("Run `npm ci && make missing`.", "S002"),
+        ("```sh\n# note\nmake missing\n```", "S002"),
         ("Use pytest.", "D002"),
     ],
 )
@@ -335,6 +337,12 @@ def test_rejected_command_is_not_a_specified_manager(tmp_path: Path, line: str) 
     (tmp_path / "AGENTS.md").write_text(f"{line}\nUse pnpm.\n", encoding="utf-8")
     assert not conflicts(tmp_path, "D001")
     assert not conflicts(tmp_path, "C002")
+
+
+def test_makefile_that_is_not_utf8(tmp_path: Path) -> None:
+    (tmp_path / "Makefile").write_bytes(b"# \xff\xfe\ntest:\n\tpytest\n")
+    (tmp_path / "AGENTS.md").write_text("`make test`\n`make missing`\n", encoding="utf-8")
+    assert [(finding.rule_id, finding.line) for finding in lint(tmp_path)] == [("S002", 2)]
 
 
 @pytest.mark.parametrize(

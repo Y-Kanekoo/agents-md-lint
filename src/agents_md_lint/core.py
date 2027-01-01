@@ -280,10 +280,16 @@ def command_exists(base: Path, manager: str, target: str) -> bool:
         )
     filename = "Makefile" if manager == "make" else "justfile"
     path = base / filename
-    return path.exists() and bool(
+    try:
+        if not path.is_file():
+            return False
+        definition = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return True  # 読めないだけでは、定義がないとは言い切れない。
+    return bool(
         re.search(
             rf"^(?:{re.escape(target)}(?:\s[^\n:]*)?\s*:(?!=)|alias\s+{re.escape(target)}\s*:=)",
-            path.read_text(encoding="utf-8"),
+            definition,
             re.MULTILINE,
         )
     )
@@ -516,6 +522,8 @@ def _check_commands(
     emit: Emit,
 ) -> None:
     """コマンドの定義（S002）を検査する。"""
+    if fenced and line.lstrip().startswith("#"):  # シェルなどのコメント。実行されない。
+        return
     for code in [line] if fenced else CODE_SPAN.findall(line):
         if re.search(r"\bcd\s", code):  # 別のディレクトリの定義は確認できない。
             continue
