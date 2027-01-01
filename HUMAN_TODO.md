@@ -12,8 +12,8 @@
 
 - [ ] PyPI アカウントを作成またはログインし、2要素認証を有効にする #p1 #setup
 - [ ] GitHub の Settings → Environments で `pypi` を作成し、Required reviewers に自分を設定する #p1 #setup
-- [ ] PyPI のアカウント画面の Publishing で pending publisher を登録する。プロジェクト名=決定した配布名、Owner=`Y-Kanekoo`、Repository=`agents-md-lint`、Workflow=`release.yml`、Environment=`pypi`。登録だけでは名前は予約されないため、次の公開まで間を空けない #p1 #setup
-- [ ] キットにある `release.yml` の案を別の PR で追加・マージした後、`v` で始まるタグを push し、`pypi` 環境の承認画面で公開を承認する #p1 #deploy
+- [ ] PyPI のアカウント画面の Publishing で pending publisher を登録する。プロジェクト名=決定した配布名、Owner=`Y-Kanekoo`、Repository=`agents-md-lint`、Workflow=`publish.yml`、Environment=`pypi`。登録だけでは名前は予約されないため、次の公開まで間を空けない #p1 #setup
+- [ ] `publish.yml` を改名の PR（PR-3B）で追加・マージした後、`v1.0.0` のタグを push し、`pypi` 環境の承認画面で公開を承認する #p1 #deploy
 
 ## 3. GitHub Marketplace
 

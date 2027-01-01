@@ -17,7 +17,7 @@ import pytest
 import yaml
 
 import agents_md_lint
-from agents_md_lint import CONFIG_FILE, TOOL_NAME, __version__
+from agents_md_lint import CONFIG_FILE, REPOSITORY_URI, TOOL_NAME, __version__
 from agents_md_lint.catalog import (
     CATALOG,
     DEFAULT_LANG,
@@ -278,6 +278,12 @@ def test_names_are_consistent() -> None:
     package = agents_md_lint.__name__
     assert (project["name"], project["version"]) == (TOOL_NAME, __version__)
     assert project["scripts"] == {TOOL_NAME: f"{package}.cli:main"}
+    assert project["urls"] == {
+        "Homepage": REPOSITORY_URI,
+        "Repository": REPOSITORY_URI,
+        "Issues": f"{REPOSITORY_URI}/issues",
+        "Changelog": f"{REPOSITORY_URI}/blob/main/CHANGELOG.md",
+    }
     action = (REPOSITORY / "action.yml").read_text(encoding="utf-8")
     assert f" -m {package} " in action
     assert f":-{TOOL_NAME}.sarif}}" in action and CONFIG_FILE in action
@@ -361,6 +367,25 @@ def test_output_failure_is_not_an_error_finding(workspace: Path, closed_pipe: bo
     )
     os.close(output)
     assert result.returncode == 120  # 出力の失敗を表す Python の終了コード。
+    assert b"Traceback" not in result.stderr
+
+
+def test_output_failure_to_a_regular_file(workspace: Path) -> None:
+    """os.devnull は Windows では端末とみなされ、行ごとに書き出される。通常のファイルで確かめる。"""
+    env = {key: value for key, value in os.environ.items() if key != "PYTHONUNBUFFERED"}
+    env["PYTHONPATH"] = str(REPOSITORY / "src")
+    path = workspace / "output.txt"
+    path.touch()
+    with path.open("rb") as stream:  # 読み取り専用なので、書き出すと OSError になる。
+        result = subprocess.run(
+            [sys.executable, "-m", "agents_md_lint"],
+            cwd=workspace,
+            env=env,
+            stdout=stream,
+            stderr=subprocess.PIPE,
+            check=False,
+        )
+    assert result.returncode == 120
     assert b"Traceback" not in result.stderr
 
 

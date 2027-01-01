@@ -1,33 +1,182 @@
-# PR 時の検証（development-hub テンプレート v1 の actions-python を基に、.local-ci.yml の段階に合わせた）。
-# 公開リポジトリの標準ランナーは無料。非公開にした場合は無料枠を消費するので見直す。
+# PR と main への push の検証。段階は .local-ci.yml と docs/TESTING.md に合わせ、複数の OS・Python と
+# Action の実行を加える。公開リポジトリの標準ランナーは無料。非公開にする場合は見直す。
 name: ci
+
 on:
+  pull_request:
+  push:
+    branches: [main]
   workflow_dispatch:
+
 permissions:
   contents: read
+
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  # main の検査は、続けてマージしても途中で止めない。
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  check:
+  static:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          python-version: '3.12'
+          fetch-depth: 0 # acv check の比較元（merge-base）を求めるため。
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.14.0"
+          python-version: "3.12"
+          enable-cache: true
       - name: setup
         run: uv sync --locked --dev
-      - name: static（ruff）
+      - name: ruff
         run: |
           uv run --locked ruff check .
           uv run --locked ruff format --check .
-      - name: static（mypy）
-        run: uv run --locked mypy
-      - name: static（秘密情報の検査）
-        run: uv run --locked python scripts/scan_secrets.py
+      - name: mypy
+        run: uv run --locked mypy --strict src
+      - name: 秘密情報の検査
+        run: uv run --locked python scripts/scan_secrets.py .
+      - name: このリポジトリの指示書の検査
+        run: uv run --locked agents-md-lint .
+      - name: actionlint
+        env:
+          VERSION: "1.7.12"
+          SHA256: "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
+        run: |
+          archive="$RUNNER_TEMP/actionlint.tar.gz"
+          curl -fsSL -o "$archive" \
+            "https://github.com/rhysd/actionlint/releases/download/v${VERSION}/actionlint_${VERSION}_linux_amd64.tar.gz"
+          echo "${SHA256}  ${archive}" | sha256sum -c -
+          tar -xzf "$archive" -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint"
+      - name: テストの弱体化の検査（acv）
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          # base の先端と比べると、分岐の後に base へ入ったテストを「削除した」と誤判定する。
+          BASE="$(git merge-base "origin/${BASE_REF}" HEAD 2>/dev/null || git merge-base "$BASE_SHA" HEAD)"
+          uvx --from "git+https://github.com/Y-Kanekoo/agent-change-verifier@d841c1efea7f1986f6337d93cb10f6638e55345f" \
+            acv check --base "$BASE" --head HEAD
+
+  test:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    # Windows の既定の pwsh は、複数行の step で途中のコマンドが失敗しても止まらない。
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python-version: ["3.11", "3.12", "3.13", "3.14"]
+    env:
+      # Windows では、run_action() を使う43件と、NUL の性質が違う1件だけを除く。
+      # 理由と解除条件は docs/TESTING.md を参照。空なら、すべてのテストを実行する。
+      TEST_FILTER: >-
+        ${{ matrix.os == 'windows-latest' && '(not test_action_
+        or test_action_metadata or test_action_steps_are_pinned_and_injection_safe)
+        and not test_output_failure_is_not_an_error_finding[False]' || '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.14.0"
+          python-version: ${{ matrix.python-version }}
+          enable-cache: true
+      - name: setup
+        run: uv sync --locked --dev
       - name: unit
-        run: uv run --locked pytest --ignore=tests/api
+        run: uv run --locked pytest --ignore=tests/api -k "$TEST_FILTER"
+      - name: unit（PYTHONUNBUFFERED=1）
+        env:
+          PYTHONUNBUFFERED: "1"
+        run: uv run --locked pytest --ignore=tests/api --no-cov -k "$TEST_FILTER"
+      - name: 表示と文字コード（PYTHONIOENCODING=cp1252）
+        env:
+          PYTHONUNBUFFERED: "1"
+          PYTHONIOENCODING: "cp1252"
+        run: |
+          uv run --locked pytest --no-cov tests/test_i18n.py -k "$TEST_FILTER"
+          uv run --locked agents-md-lint examples/good-repo --lang en
+          uv run --locked agents-md-lint examples/good-repo --lang ja --format json
       - name: api
         run: uv run --locked pytest tests/api --no-cov
+
+  action-smoke:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: good
+        uses: ./
+        with:
+          path: examples/good-repo
+          sarif-file: good.sarif
+      - id: bad
+        uses: ./
+        with:
+          path: examples/bad-repo
+          sarif-file: bad.sarif
+          fail-on-error: "false"
+      # 確認用の Python は Action の後に用意する。先に入れると、Action だけで動くことを確かめられない。
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: 出力と SARIF の確認
+        env:
+          GOOD_CODE: ${{ steps.good.outputs.exit-code }}
+          GOOD_SARIF: ${{ steps.good.outputs.sarif-path }}
+          BAD_CODE: ${{ steps.bad.outputs.exit-code }}
+          BAD_SARIF: ${{ steps.bad.outputs.sarif-path }}
+        run: |
+          python - <<'PY'
+          import json, os, pathlib
+          names = ("GOOD_CODE", "GOOD_SARIF", "BAD_CODE", "BAD_SARIF")
+          outputs = [os.environ[name] for name in names]
+          assert outputs == ["0", "good.sarif", "1", "bad.sarif"], outputs
+          good, bad = (
+              json.loads(pathlib.Path(name).read_text(encoding="utf-8"))
+              for name in ("good.sarif", "bad.sarif")
+          )
+          assert good["version"] == bad["version"] == "2.1.0"
+          assert good["runs"][0]["results"] == []
+          assert len(bad["runs"][0]["results"]) > 0
+          assert bad["runs"][0]["language"] == "en"
+          assert bad["runs"][0]["tool"]["driver"]["name"] == "agents-md-lint"
+          PY
+
+  # ブランチ保護で必須にする検査は、これ1つでよい。matrix を変えても名前が変わらない。
+  ci-pass:
+    needs: [static, test, action-smoke]
+    if: always() # 省くと、前のジョブが失敗したときにスキップされ、必須の検査を通過してしまう。
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: すべてのジョブが成功したことの確認
+        shell: bash
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "static, test, action-smoke: $RESULTS"
+          test "$RESULTS" = "success success success"
