@@ -1,0 +1,109 @@
+# 再利用可能な composite action。依存パッケージの取得は行わず、この action に含まれるソースを直接実行する。
+# name は Marketplace 全体で一意である必要があり、「agents-md-lint」は別作者の action が使用済み。
+name: "Agent Instructions Lint (SARIF)"
+description: "Lint AGENTS.md, CLAUDE.md and SKILL.md offline for conflicts and repository drift, with SARIF output"
+author: "Y-Kanekoo"
+branding:
+  icon: "check-circle"
+  color: "blue"
+
+inputs:
+  path:
+    description: "File or directory to lint, relative to the workspace / 検査対象"
+    required: false
+    default: "."
+  format:
+    description: "Log output format: text, json or sarif. sarif writes only the SARIF file / ログの出力形式"
+    required: false
+    default: "text"
+  max-age-days:
+    description: "Maximum age in days for dates / 日付の経過日数の上限"
+    required: false
+    default: "365"
+  config:
+    description: "Config file path. Empty uses .agents-md-lint.toml in the linted directory / 設定ファイル"
+    required: false
+    default: ""
+  sarif-file:
+    description: "Where to write SARIF. Empty writes it only when format is sarif (agents-md-lint.sarif) / SARIF の出力先"
+    required: false
+    default: ""
+  fail-on-error:
+    description: "Fail the step on error findings. Execution errors always fail / error の指摘で失敗させるか"
+    required: false
+    default: "true"
+
+outputs:
+  exit-code:
+    description: "0: no errors, 1: error findings, 2: execution error / 検査の終了コード"
+    value: ${{ steps.lint.outputs.exit-code }}
+  sarif-path:
+    description: "Path of the SARIF file, or empty if none was written / 出力した SARIF のパス"
+    value: ${{ steps.lint.outputs.sarif-path }}
+
+runs:
+  using: "composite"
+  steps:
+    - id: python
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: "3.12"
+        # 呼び出し元のジョブの Python を変更しない。
+        update-environment: false
+    - id: lint
+      shell: bash
+      # 入力は式展開によるシェルへの混入を避けるため、環境変数で渡す。
+      env:
+        LINT_PYTHON: ${{ steps.python.outputs.python-path }}
+        LINT_SOURCE: ${{ github.action_path }}/src
+        LINT_PATH: ${{ inputs.path }}
+        LINT_FORMAT: ${{ inputs.format }}
+        LINT_MAX_AGE_DAYS: ${{ inputs.max-age-days }}
+        LINT_CONFIG: ${{ inputs.config }}
+        LINT_SARIF_FILE: ${{ inputs.sarif-file }}
+        LINT_FAIL_ON_ERROR: ${{ inputs.fail-on-error }}
+      run: |
+        run_lint() {
+          local args=("--format=$1" "--max-age-days=$LINT_MAX_AGE_DAYS")
+          if [ -n "$LINT_CONFIG" ]; then args+=("--config=$LINT_CONFIG"); fi
+          # -P で、検査対象のリポジトリにある同名モジュールの読み込みを防ぐ。
+          PYTHONPATH="$LINT_SOURCE" PYTHONUTF8=1 "$LINT_PYTHON" -P -m agents_md_lint "${args[@]}" -- "$LINT_PATH"
+        }
+
+        code=0
+        sarif=""
+        case "$LINT_FORMAT" in
+          text | json | sarif) ;;
+          *) echo "::error::format は text、json、sarif のいずれかを指定してください"; code=2 ;;
+        esac
+        case "$LINT_FAIL_ON_ERROR" in
+          true | false) ;;
+          *) echo "::error::fail-on-error は true または false を指定してください"; code=2 ;;
+        esac
+
+        if [ "$code" -eq 0 ] && { [ -n "$LINT_SARIF_FILE" ] || [ "$LINT_FORMAT" = sarif ]; }; then
+          target="${LINT_SARIF_FILE:-agents-md-lint.sarif}"
+          mkdir -p -- "$(dirname -- "$target")"
+          run_lint sarif > "$target" || code=$?
+          # 途中で失敗した不完全なファイルをアップロードさせない。
+          if [ "$code" -le 1 ] && [ -s "$target" ]; then
+            sarif="$target"
+            echo "SARIF を出力しました: $target"
+          else
+            rm -f -- "$target"
+            code=2
+          fi
+        fi
+        if [ "$code" -ne 2 ] && [ "$LINT_FORMAT" != sarif ]; then
+          code=0
+          run_lint "$LINT_FORMAT" || code=$?
+        fi
+
+        {
+          echo "exit-code=$code"
+          echo "sarif-path=$sarif"
+        } >> "$GITHUB_OUTPUT"
+        if [ "$code" -eq 1 ] && [ "$LINT_FAIL_ON_ERROR" = false ]; then
+          exit 0
+        fi
+        exit "$code"
