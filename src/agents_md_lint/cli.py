@@ -61,8 +61,12 @@ def _escape_unencodable_output() -> Iterator[None]:
 def _print_json(data: object, indent: int | None = None) -> None:
     r"""UTF-8 以外の標準出力では ASCII にする。\xNN や \UNNNNNNNN は JSON の構文にない。"""
     # 文字列のまま保持する StringIO では None になる。標準出力そのものがない場合もある。
+    # 独自のストリームでは、空や未知の名前もありうる。未知の場合は、安全のため ASCII にする。
     encoding = getattr(sys.stdout, "encoding", None)
-    is_utf8 = encoding is None or codecs.lookup(encoding).name == "utf-8"
+    try:
+        is_utf8 = not encoding or codecs.lookup(encoding).name == "utf-8"
+    except LookupError:
+        is_utf8 = False
     print(json.dumps(data, ensure_ascii=not is_utf8, indent=indent))
 
 

@@ -373,6 +373,20 @@ def test_main_accepts_replaced_stdout(workspace: Path, monkeypatch: pytest.Monke
     assert "絵/a.md" in stream.getvalue()
 
 
+@pytest.mark.parametrize(("encoding", "is_ascii"), [("", False), ("nonexistent-codec-xyz", True)])
+def test_json_accepts_unusual_encoding_names(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch, encoding: str, is_ascii: bool
+) -> None:
+    """差し替えた標準出力の文字コード名が空なら None と同じ扱い、未知なら ASCII にする。"""
+    write_files(workspace, {"AGENTS.md": "`絵/a.md`\n"})
+    stream = type("Stream", (io.StringIO,), {"encoding": encoding})()
+    monkeypatch.setattr(sys, "stdout", stream)
+    assert main(["--format", "json"]) == 0
+    output = stream.getvalue()
+    assert "絵/a.md" in json.loads(output)[0]["message"]
+    assert output.isascii() == is_ascii
+
+
 @pytest.mark.parametrize("output_format", ["text", "json"])
 def test_main_accepts_missing_stdout(
     workspace: Path, monkeypatch: pytest.MonkeyPatch, output_format: str
