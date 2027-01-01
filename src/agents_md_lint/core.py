@@ -393,6 +393,7 @@ def lint(
     findings: list[tuple[tuple[str, ...], Finding]] = []
     instructions: list[Instruction] = []
     contents: dict[Path, list[str]] = {}
+    reported: set[tuple[Path, object]] = set()
 
     def emit(
         rule: str,
@@ -410,6 +411,12 @@ def lint(
             )
             if suppression and rule in re.split(r"[ ,]+", suppression[1].strip()):
                 return
+        if rule == "S001":
+            # 同じファイルの同じ参照は、最初の1件だけを指摘する。抑制した行は数えない。
+            occurrence = (path, values["reference"])
+            if occurrence in reported:
+                return
+            reported.add(occurrence)
         text = CATALOG[rule]
         finding = Finding(
             rule,

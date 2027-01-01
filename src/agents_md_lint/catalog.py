@@ -98,7 +98,8 @@ CATALOG: Final[dict[str, Rule]] = {
         ),
         "Markdown links and paths in backticks are resolved from the instruction file, the nearest "
         "project directory and the repository root. Code blocks, URLs, absolute paths, globs and "
-        "generated directories such as node_modules are skipped.",
+        "generated directories such as node_modules are skipped. Each missing path is reported once "
+        "per file.",
     ),
     "S002": Rule(
         "warning",

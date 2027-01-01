@@ -372,6 +372,31 @@ def test_generated_path_without_parts(tmp_path: Path, reference: str, expected: 
     assert _is_generated(reference, [tmp_path]) is expected
 
 
+def test_same_missing_reference_is_reported_once_per_file(tmp_path: Path) -> None:
+    """同じ参照切れは各ファイルで最初の1件だけを指摘し、違う参照は漏らさない。"""
+    text = "See `gone.md` and `other.md`.\n\nSee [x](gone.md).\nSee `gone.md` and `third.md`.\n"
+    (tmp_path / "AGENTS.md").write_text(text, encoding="utf-8")
+    (tmp_path / "CLAUDE.md").write_text("\nSee `gone.md`.\n", encoding="utf-8")
+    found = [
+        (finding.file, finding.line, finding.message.split('"')[1])
+        for finding in lint(tmp_path)
+        if finding.rule_id == "S001"
+    ]
+    assert found == [
+        ("AGENTS.md", 1, "gone.md"),
+        ("AGENTS.md", 1, "other.md"),
+        ("AGENTS.md", 4, "third.md"),
+        ("CLAUDE.md", 2, "gone.md"),
+    ]
+
+
+def test_suppressed_reference_does_not_hide_the_next_one(tmp_path: Path) -> None:
+    comment = "<!-- agents-md-lint-disable-next-line S001 -->"
+    text = f"{comment}\nSee `gone.md`.\nSee `gone.md`.\nSee `gone.md`.\n"
+    (tmp_path / "AGENTS.md").write_text(text, encoding="utf-8")
+    assert [finding.line for finding in lint(tmp_path) if finding.rule_id == "S001"] == [3]
+
+
 @pytest.mark.parametrize(
     "text", ["run test " * 4000 + "`npm test`", "use a-" * 9000 + " test `npm test`"]
 )
