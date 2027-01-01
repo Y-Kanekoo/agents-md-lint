@@ -12,6 +12,8 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, date, datetime
 from pathlib import Path
 
+from agents_md_lint import TOOL_NAME
+
 RULES = {
     "C001": ("error", "必須・禁止の矛盾"),
     "C002": ("error", "パッケージマネージャ指定の矛盾"),
@@ -60,6 +62,7 @@ LOCKS = {
     "poetry.lock": "poetry",
     "Pipfile.lock": "pip",
 }
+DISABLE_COMMENT = f"{TOOL_NAME}-disable-next-line"
 COMMAND = re.compile(r"\b(npm run|pnpm(?: run)?|yarn(?: run)?|uv run|make|just)\s+([\w:.-]+)")
 
 
@@ -266,7 +269,7 @@ def lint(
             return
         if number > 1:
             suppression = re.search(
-                r"<!--\s*agents-md-lint-disable-next-line\s+([A-Z0-9 ,]+)\s*-->", lines[number - 2]
+                rf"<!--\s*{DISABLE_COMMENT}\s+([A-Z0-9 ,]+)\s*-->", lines[number - 2]
             )
             if suppression and rule in re.split(r"[ ,]+", suppression[1].strip()):
                 return
@@ -293,7 +296,7 @@ def lint(
                 fenced = not fenced
                 tree_stack = []
                 continue
-            if "agents-md-lint-disable-next-line" in line:
+            if DISABLE_COMMENT in line:
                 continue
             if not fenced:
                 instructions.extend(extract(path, number, line))
@@ -425,7 +428,7 @@ def _check_tree_directory(
             "D003",
             path,
             number,
-            f"構成表の {relative} が存在しません",
+            f"構成表の {relative.as_posix()} が存在しません",
             "構成表を現在のディレクトリに合わせてください",
             None,
         )
@@ -517,7 +520,7 @@ def _check_cross_file(
                 rule,
                 current.path,
                 current.line,
-                f"{previous.path.relative_to(base_root)}:{previous.line} の「{previous.value}」と「{current.value}」が衝突します",
+                f"{previous.path.relative_to(base_root).as_posix()}:{previous.line} の「{previous.value}」と「{current.value}」が衝突します",
                 "適用対象を明示するか指示を統一してください",
                 "warning" if parent_child else None,
             )

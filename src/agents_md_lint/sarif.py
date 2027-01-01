@@ -3,11 +3,10 @@
 from pathlib import Path
 from urllib.parse import quote
 
-from agents_md_lint import __version__
+from agents_md_lint import REPOSITORY_URI, TOOL_NAME, __version__
 from agents_md_lint.core import RULES, Finding
 
 SCHEMA_URI = "https://json.schemastore.org/sarif-2.1.0.json"
-REPOSITORY_URI = "https://github.com/Y-Kanekoo/agents-md-lint"
 # RULES の日本語の説明と対になる、ルールの英語名と英語の説明。
 RULE_DETAILS = {
     "C001": ("ConflictingDirectives", "The same action is both required and forbidden."),
@@ -81,7 +80,7 @@ def to_sarif(findings: list[Finding], root: Path) -> dict[str, object]:
             {
                 "tool": {
                     "driver": {
-                        "name": "agents-md-lint",
+                        "name": TOOL_NAME,
                         "version": __version__,
                         "informationUri": REPOSITORY_URI,
                         "rules": [_rule(rule_id) for rule_id in rule_ids],

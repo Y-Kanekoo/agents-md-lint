@@ -5,6 +5,7 @@ import json
 import sys
 from pathlib import Path
 
+from agents_md_lint import CONFIG_FILE
 from agents_md_lint.core import Config, lint
 from agents_md_lint.sarif import to_sarif
 
@@ -24,9 +25,7 @@ def main(argv: list[str] | None = None) -> int:
             raise ValueError(f"検査対象が存在しません: {root}")
         if args.max_age_days < 0:
             raise ValueError("--max-age-days は0以上で指定してください")
-        config_path = (
-            args.config or (root.parent if root.is_file() else root) / ".agents-md-lint.toml"
-        )
+        config_path = args.config or (root.parent if root.is_file() else root) / CONFIG_FILE
         config = Config.read(config_path) if args.config or config_path.exists() else Config()
         findings = lint(root, config, args.max_age_days)
         sarif = to_sarif(findings, root) if args.format == "sarif" else None
