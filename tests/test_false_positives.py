@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from agents_md_lint.core import lint
+from agents_md_lint.core import _is_generated, lint
 
 PACKAGE = '{"scripts":{"test":"x","e2e":"x","test:watch":"x"},"devDependencies":{"vitest":"1"}}'
 
@@ -66,6 +66,26 @@ def rules(root: Path, text: str) -> set[str]:
         "Run `npm test` or `npm run test:watch`.",
         "Run tests with `tox` or `nox`.\nRun tests with `nox` or `tox`.",
         "Use `reveal_type` in tests.\nUse `assert_type` in tests of stubs.",
+        # S001: 製品名、API、ドメイン、版
+        "Built with `Next.js`, `Node.js` and `v2.1`.",
+        "Remove `console.log` and read `process.env`.",
+        "See `github.com` or mail `user@example.com`.",
+        "Use `three.js`, `next.js` and `vue.js`.",
+        "Call `res.json`, `history.go` and `event.ts`.",
+        "Hold `asyncio.Lock` and `threading.Lock`.",
+        "Include `rect.h` and read `a.b.c`.",
+        "Name it `.test.ts` or `.d.ts`.",
+        # S001: コードフェンスの中
+        "```md\nSee `docs/missing.md` and [x](missing.md).\n```",
+        "~~~\nSee `docs/missing.md`.\n~~~",
+        "````md\n```\n`missing.md`\n```\n`missing.md`\n````",
+        "- Example:\n  ```md\n  `missing.md`\n  ```",
+        "- ```md\n  `missing.md`\n  ```",
+        "> ```md\n> `missing.md`\n> ```",
+        # S001: ビルドや依存の取得で作られる場所
+        "See `dist/`, `packages/a/dist/index.js` and `.next/`.",
+        "See `node_modules/ai/docs/index.md` and `.venv/`.",
+        "See `build/`, `out/index.html`, `target/` and `coverage/lcov.json`.",
         # C003・D002: 否定
         "Don't write comments in Japanese.\nWrite comments in English.",
         "Don't use pytest.",
@@ -96,6 +116,16 @@ def test_common_english_is_accepted(tmp_path: Path, text: str) -> None:
         ("Respond in Japanese\nRespond in English", "C003"),
         ("Run tests with `npm test`.\nRun tests with `vitest`.", "C004"),
         ("must deploy\nnever deploy", "C001"),
+        ("See `docs/missing.md` and `src/App.js`.", "S001"),
+        ("See `missing.py`.", "S001"),
+        ("See `src/main.c`.", "S001"),
+        ("See `src/build/missing.ts` and `docs/out/`.", "S001"),
+        ("See `./docs/missing.md`.", "S001"),
+        ("See `schemas.ts` and `package-lock.json`.", "S001"),
+        ("See [guide](docs/missing.md#setup).", "S001"),
+        ("See [Next.js](Next.js).", "S001"),
+        ("```sh\nnpm test\n```\nSee `missing.md`.", "S001"),
+        ("```foo``` is inline.\nSee `missing.md`.", "S001"),
         ("Run `npm run missing`.", "S002"),
         ("Run `pnpm missing`.", "S002"),
         ("```sh\n$ CI=1 make missing\n```", "S002"),
@@ -294,6 +324,34 @@ def test_managers_across_files(
     (tmp_path / "AGENTS.md").write_text(first, encoding="utf-8")
     (tmp_path / "CLAUDE.md").write_text(second, encoding="utf-8")
     assert conflicts(tmp_path, "C002") == expected
+
+
+def test_references_from_a_nested_project(tmp_path: Path) -> None:
+    """ルートからのパスを認め、移動や削除で切れた参照は検出し続ける。"""
+    package = tmp_path / "packages/a"
+    for path in ("docs/arch.md", "scripts/ci.sh", "packages/a/src/index.ts", "build/ci.md"):
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / path).write_text("x", encoding="utf-8")
+    (package / "package.json").write_text("{}", encoding="utf-8")
+    references = ["docs/arch.md", "scripts/ci.sh", "src/index.ts", "build/ci.md"]
+    lines = [f"See `{reference}`." for reference in references]
+    (package / "AGENTS.md").write_text("\n".join(lines), encoding="utf-8")
+    assert not conflicts(tmp_path, "S001")
+    (tmp_path / "docs/design").mkdir()
+    (tmp_path / "docs/arch.md").rename(tmp_path / "docs/design/arch.md")
+    (tmp_path / "scripts/ci.sh").rename(tmp_path / "scripts/build.sh")
+    (package / "src/index.ts").unlink()
+    (tmp_path / "build/ci.md").rename(tmp_path / "build/old.md")  # build/ 自体は実在する。
+    assert [finding.line for finding in lint(tmp_path) if finding.rule_id == "S001"] == [1, 2, 3, 4]
+
+
+@pytest.mark.parametrize(
+    ("reference", "expected"),
+    [("", False), (".", False), ("./", False), ("build/a.js", True), ("src/build/a.js", False)],
+)
+def test_generated_path_without_parts(tmp_path: Path, reference: str, expected: bool) -> None:
+    """Path(".").parts は空なので、先頭の要素があるとは限らない。"""
+    assert _is_generated(reference, [tmp_path]) is expected
 
 
 @pytest.mark.parametrize(

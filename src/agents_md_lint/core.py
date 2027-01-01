@@ -112,6 +112,19 @@ CHOICE = re.compile(
     rf"{_CHOICE_ITEM}\s*,?\s*(?:\bor|または|もしくは)\s*$",
     re.IGNORECASE | re.ASCII,
 )
+FILE_NAME = re.compile(
+    r".+\.(?:c|cc|cfg|cjs|conf|cpp|cs|css|csv|cts|go|h|hpp|html|ini|ipynb|java|js|json|jsonc|jsonl|"
+    r"jsx|kt|less|lock|lua|md|mdc|mdx|mjs|mts|php|pl|proto|ps1|py|pyi|rb|rs|rst|sass|scala|scss|sh|"
+    r"sql|svelte|svg|swift|toml|ts|tsx|txt|vue|xml|yaml|yml|zig)"
+)
+# ファイル名と同じ形の、製品名・API・型名・拡張子。/ を含まない場合だけ除く。
+NOT_FILE = re.compile(
+    r"[A-Z]\w*\.js|"
+    r"(?:alpine|angular|backbone|chart|d3|discord|ember|express|moment|next|node|nuxt|p5|react|"
+    r"solid|three|vue)\.js|"
+    r"(?:c|ctx|req|request|res|resp|response)\.json|(?:history|router)\.go|(?:e|event)\.ts|"
+    r"\.(?:d|e2e|module|spec|stories|test)\.\w+|.+\.[a-z]"
+)
 # テストの道具のうち、定義の中で別の道具を呼び出せるもの。
 TEST_DEFINITIONS = {
     "just": "justfile",
@@ -119,6 +132,12 @@ TEST_DEFINITIONS = {
     "nox": "noxfile.py",
     "tox": "tox.ini",
 }
+# 取得した直後のリポジトリにないのが正常なディレクトリ。名前だけで生成物だとわかる。
+GENERATED_DIRS = (DEFAULT_EXCLUDES - {"build"}) | {".next"}
+# ソースの置き場所にも使われる名前。先頭にあり、実在しない場合だけ生成物とみなす。
+OUTPUT_DIRS = {"build", "coverage", "out", "target"}
+# CommonMark のフェンス。引用と箇条書きの中にも書ける。
+FENCE = re.compile(r"\s*(?:>\s*)*(?:(?:[-*+]|\d+[.)])\s+)*(`{3,}(?!.*`)|~{3,})(.*)")
 
 
 @dataclass(frozen=True)
@@ -407,15 +426,18 @@ def lint(
         lines = path.read_text(encoding="utf-8").splitlines()
         contents[path] = lines
         base = context_dir(path, base_root)
+        roots = list(dict.fromkeys((path.parent, base, base_root)))
         _check_skill_frontmatter(path, lines, emit)
         headings: list[str] = []
-        fenced = False
+        marker = ""  # 開いているフェンスの記号。閉じるには同じ記号が同じ数以上必要。
         tree_stack: list[tuple[int, str]] = []
         for number, line in enumerate(lines, 1):
-            if line.strip().startswith("```"):
-                fenced = not fenced
+            fence = FENCE.fullmatch(line)
+            if fence and (not marker or (fence[1].startswith(marker) and not fence[2].strip())):
+                marker = "" if marker else fence[1]
                 tree_stack = []
                 continue
+            fenced = bool(marker)
             if DISABLE_COMMENT in line:
                 continue
             heading = re.match(r"(#{1,6})\s+(.*)", line)
@@ -426,7 +448,6 @@ def lint(
             _check_deprecated_terms(path, number, line, config.deprecated_terms, emit)
             _check_stale_dates(path, number, line, today, max_age_days, emit)
             _check_commands(path, number, line, fenced, base, emit)
-            _check_references(path, number, line, base, emit)
             tree = re.match(r"^([ │]*)(?:├──|└──|\+--|\|--)\s+([\w.-]+)/", line)
             if tree:
                 depth = len(tree[1])
@@ -436,6 +457,7 @@ def lint(
                 tree_stack.append((depth, tree[2]))
                 _check_tree_directory(path, number, base, relative, emit)
             if not fenced:
+                _check_references(path, number, line, roots, emit)
                 _check_frameworks(path, number, line, base, emit)
     _check_cross_file(instructions, base_root, emit)
     findings.sort(key=lambda item: (item[1].file, item[1].line, item[1].rule_id, item[0]))
@@ -492,19 +514,36 @@ def _check_commands(
                 emit("S002", path, number, {"command": f"{match[1]} {match[2]}"}, None)
 
 
+def _looks_like_path(text: str) -> bool:
+    """console.log・github.com・v2.1 などの、ファイル名ではない点つきの表記を除く。"""
+    if "/" not in text and NOT_FILE.fullmatch(text):
+        return False
+    return text.endswith("/") or FILE_NAME.fullmatch(text) is not None
+
+
+def _is_generated(reference: str, roots: list[Path]) -> bool:
+    """ビルドや依存の取得で作られる場所か。"""
+    parts = Path(reference).parts
+    return not GENERATED_DIRS.isdisjoint(parts) or (
+        bool(parts)
+        and parts[0] in OUTPUT_DIRS
+        and not any((root / parts[0]).is_dir() for root in roots)
+    )
+
+
 def _check_references(
     path: Path,
     number: int,
     line: str,
-    base: Path,
+    roots: list[Path],
     emit: Emit,
 ) -> None:
-    """参照パスの存在（S001）を検査する。"""
+    """参照パスの存在（S001）を検査する。roots のどれかにあればよい。"""
     paths = re.findall(r"\[[^\]]*\]\(([^)#]+)(?:#[^)]*)?\)", line)
     paths += [
         s
         for s in re.findall(r"`([^`]+)`", line)
-        if re.fullmatch(r"(?:\.{0,2}/)?[\w.@/-]+(?:\.[\w-]+|/)", s)
+        if re.fullmatch(r"(?:\.{0,2}/)?[\w.@/-]+(?:\.[\w-]+|/)", s) and _looks_like_path(s)
     ]
     for reference in dict.fromkeys(paths):
         if (
@@ -513,7 +552,9 @@ def _check_references(
             or any(c in reference for c in "*{}<>")
         ):
             continue
-        if not (path.parent / reference).exists() and not (base / reference).exists():
+        if not any((root / reference).exists() for root in roots) and not _is_generated(
+            reference, roots
+        ):
             emit("S001", path, number, {"reference": reference}, None)
 
 
