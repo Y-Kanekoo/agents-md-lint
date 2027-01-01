@@ -1,8 +1,12 @@
 """コマンドラインの入出力。"""
 
 import argparse
+import codecs
+import io
 import json
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from agents_md_lint import CONFIG_FILE
@@ -30,7 +34,42 @@ def _requested_lang(argv: list[str] | None) -> Lang:
     return next((lang for lang in LANGS if lang == value), DEFAULT_LANG)
 
 
+@contextmanager
+def _escape_unencodable_output() -> Iterator[None]:
+    r"""端末の文字コードにない文字を \xNN などで表示し、例外による終了コード 1 を防ぐ。
+
+    標準エラーは Python の既定で同じ動作をする。呼び出し元のプロセスに影響を残さないよう、
+    終了時に元の設定へ戻す。
+    """
+    stream = sys.stdout
+    if not isinstance(stream, io.TextIOWrapper):  # StringIO などへの差し替えでは変換が起きない。
+        yield
+        return
+    errors = stream.errors
+    stream.reconfigure(errors="backslashreplace")
+    try:
+        yield
+    finally:
+        # 設定の変更時に未出力分が書き出される。head が先に閉じた、空き容量がないなどの失敗は、
+        # 従来どおり Python の終了処理に任せる（終了コード 120）。
+        with suppress(OSError):
+            stream.reconfigure(errors=errors)
+
+
+def _print_json(data: object, indent: int | None = None) -> None:
+    r"""UTF-8 以外の標準出力では ASCII にする。\xNN や \UNNNNNNNN は JSON の構文にない。"""
+    # 文字列のまま保持する StringIO では None になる。標準出力そのものがない場合もある。
+    encoding = getattr(sys.stdout, "encoding", None)
+    is_utf8 = encoding is None or codecs.lookup(encoding).name == "utf-8"
+    print(json.dumps(data, ensure_ascii=not is_utf8, indent=indent))
+
+
 def main(argv: list[str] | None = None) -> int:
+    with _escape_unencodable_output():
+        return _run(argv)
+
+
+def _run(argv: list[str] | None) -> int:
     help_lang = _requested_lang(argv)
     parser = argparse.ArgumentParser(description=UI["help"].get(help_lang))
     parser.add_argument("path", nargs="?", default=".", help=UI["help_path"].get(help_lang))
@@ -63,12 +102,12 @@ def main(argv: list[str] | None = None) -> int:
         reason = error.localized(lang) if isinstance(error, LocalizedError) else str(error)
         message = render(UI["failed"], lang, reason=reason)
         if args.format == "json":
-            print(json.dumps({"error": message}, ensure_ascii=False))
+            _print_json({"error": message})
         else:
             print(message, file=sys.stderr)
         return 2
     if args.format == "json":
-        print(json.dumps([finding.to_dict() for finding in findings], ensure_ascii=False, indent=2))
+        _print_json([finding.to_dict() for finding in findings], indent=2)
     elif sarif is not None:
         # SARIF は UTF-8 必須のため、標準出力の文字コードに左右されない ASCII で出力する。
         print(json.dumps(sarif, indent=2))

@@ -1,6 +1,7 @@
 """英語と日本語の表示が、全ルール・全形式でそろっていることの検査。"""
 
 import inspect
+import io
 import json
 import os
 import re
@@ -264,6 +265,9 @@ def test_names_are_consistent() -> None:
     assert f":-{TOOL_NAME}.sarif}}" in action and CONFIG_FILE in action
 
 
+# 端末の文字コード
+
+
 def run_cli(
     workspace: Path, *args: str, encoding: str = "cp1252", **env: str
 ) -> subprocess.CompletedProcess[bytes]:
@@ -275,6 +279,82 @@ def run_cli(
         capture_output=True,
         check=False,
     )
+
+
+@pytest.mark.parametrize("encoding", ["cp1252", "cp932", "ascii", "utf-8"])
+@pytest.mark.parametrize("lang", ["en", "ja"])
+def test_json_is_valid_in_any_encoding(workspace: Path, lang: str, encoding: str) -> None:
+    r"""表せない文字を \x81 や \U0001f600 に置き換えると、JSON として読めなくなる。"""
+    term = "絵😀\x81é"
+    write_files(workspace, {"AGENTS.md": "絵😀\x81é\n"})
+    write_files(workspace, {CONFIG_FILE: 'deprecated_terms=["絵😀\\u0081é"]'})
+    result = run_cli(workspace, "--format", "json", "--lang", lang, encoding=encoding)
+    assert (result.returncode, result.stderr) == (0, b"")
+    assert term in json.loads(result.stdout)[0]["message"]
+    # UTF-8 の出力は、これまでどおり文字のまま出す。
+    assert result.stdout.isascii() == (encoding != "utf-8")
+    error = run_cli(workspace, "無い😀", "--format", "json", "--lang", lang, encoding=encoding)
+    assert error.returncode == 2
+    assert "無い😀" in json.loads(error.stdout)["error"]
+
+
+@pytest.mark.parametrize(
+    ("args", "code"), [(["--help"], 0), ([], 0), (["無い"], 2), (["--format", "sarif"], 0)]
+)
+def test_text_output_never_crashes(workspace: Path, args: list[str], code: int) -> None:
+    write_files(workspace, {"AGENTS.md": "`無い.md`\n"})
+    result = run_cli(workspace, *args, "--lang", "ja")
+    assert result.returncode == code
+    assert b"Traceback" not in result.stderr
+
+
+def test_main_restores_stdout(workspace: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Python から呼ばれても、呼び出し元の標準出力の設定を変えたままにしない。"""
+    stream = io.TextIOWrapper(io.BytesIO(), encoding="cp1252", errors="strict")
+    monkeypatch.setattr(sys, "stdout", stream)
+    assert main(["--lang", "ja"]) == 0
+    with pytest.raises(SystemExit):
+        main(["--help", "--lang", "ja"])
+    assert stream.errors == "strict"
+
+
+@pytest.mark.parametrize("closed_pipe", [True, False])
+def test_output_failure_is_not_an_error_finding(workspace: Path, closed_pipe: bool) -> None:
+    """head が先に閉じる、書き込めないなどの失敗を、終了コード 1（error あり）と取り違えさせない。"""
+    if closed_pipe:
+        reader, output = os.pipe()
+        os.close(reader)
+    else:
+        output = os.open(os.devnull, os.O_RDONLY)  # 空き容量の不足と同じく OSError になる。
+    result = subprocess.run(
+        [sys.executable, "-m", "agents_md_lint"],
+        cwd=workspace,
+        env={**os.environ, "PYTHONPATH": str(REPOSITORY / "src")},
+        stdout=output,
+        stderr=subprocess.PIPE,
+        check=False,
+    )
+    os.close(output)
+    assert result.returncode == 120  # 出力の失敗を表す Python の終了コード。
+    assert b"Traceback" not in result.stderr
+
+
+def test_main_accepts_replaced_stdout(workspace: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """StringIO には reconfigure も文字コードもない。"""
+    write_files(workspace, {"AGENTS.md": "`絵/a.md`\n"})
+    stream = io.StringIO()
+    monkeypatch.setattr(sys, "stdout", stream)
+    assert main(["--format", "json"]) == 0
+    assert "絵/a.md" in stream.getvalue()
+
+
+@pytest.mark.parametrize("output_format", ["text", "json"])
+def test_main_accepts_missing_stdout(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch, output_format: str
+) -> None:
+    """Windows の pythonw などでは標準出力が None になる。"""
+    monkeypatch.setattr(sys, "stdout", None)
+    assert main(["--format", output_format]) == 0
 
 
 def test_output_is_deterministic(workspace: Path) -> None:
