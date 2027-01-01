@@ -10,6 +10,7 @@ import tomllib
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, date, datetime
+from itertools import takewhile
 from pathlib import Path
 
 from agents_md_lint import TOOL_NAME
@@ -713,9 +714,13 @@ def _check_skill_frontmatter(
                 match = re.match(r"^(name|description):\s*(.*?)\s*$", line)
                 if match:
                     value = match[2].strip("\"'")
-                    if value in ("|", ">", "|-", ">-"):
-                        following = lines[index:end]
-                        value = " ".join(s.strip() for s in following if s.startswith((" ", "\t")))
+                    # 値が空でも、次の行から字下げして書く形は YAML として正しい。
+                    if value in ("", "|", ">", "|-", ">-", "|+", ">+"):
+                        # 後ろにある別のキーの字下げ行を、長さに含めない。
+                        following = takewhile(
+                            lambda text: not text.strip() or text[0] in " \t", lines[index:end]
+                        )
+                        value = " ".join(text.strip() for text in following if text.strip())
                     metadata[match[1]] = value
                     if match[1] == "name" and value != path.parent.name:
                         emit("K002", path, index, {"name": value}, None)

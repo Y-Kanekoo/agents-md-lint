@@ -137,6 +137,24 @@ def test_real_problems_are_still_reported(tmp_path: Path, text: str, expected: s
     assert expected in rules(tmp_path, text)
 
 
+@pytest.mark.parametrize(
+    ("description", "expected"),
+    [
+        ("\n  Use when reviewing a change.\n  Covers local diffs.", set()),
+        (" >+\n  Use when reviewing a change.", set()),
+        (f" >\n  Use when reviewing a change.\nmetadata:\n  note: {'x' * 1100}", set()),
+        ("", {"K001", "K003"}),
+        ("\nmetadata:\n  note: long enough text", {"K001", "K003"}),
+        (f" >\n  {'x' * 1100}", {"K003"}),
+    ],
+)
+def test_multiline_description(tmp_path: Path, description: str, expected: set[str]) -> None:
+    skill = tmp_path / "review/SKILL.md"
+    skill.parent.mkdir()
+    skill.write_text(f"---\nname: review\ndescription:{description}\n---\n", encoding="utf-8")
+    assert {finding.rule_id for finding in lint(tmp_path)} == expected
+
+
 # AGENTS.md と CLAUDE.md に書かれた、両立しない指示。
 CONFLICTING_TESTS = [
     ("Run tests with `pytest`.", "Run tests with `python -m unittest`."),
