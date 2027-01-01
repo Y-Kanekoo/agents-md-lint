@@ -83,8 +83,9 @@ CATALOG: Final[dict[str, Rule]] = {
             "stages.",
             CONFLICT_HINT.ja,
         ),
-        "Commands in backticks on lines that tell the agent to run tests are compared. Separate "
-        f"test stages may be intentional; suppress the rule in that case. {SCOPE}",
+        "Commands that run the whole test suite are compared when they target the same kind of "
+        "tests. Different stages (unit, e2e), components, languages and conditions are not "
+        f"compared. {SCOPE}",
     ),
     "S001": Rule(
         "warning",
@@ -95,8 +96,10 @@ CATALOG: Final[dict[str, Rule]] = {
             "Fix or remove the broken path, or create the missing file.",
             "指示書からの相対パスを修正するか参照先を用意してください",
         ),
-        "Markdown links and paths in backticks are resolved from the instruction file, then from "
-        "the nearest project directory. URLs, absolute paths and globs are skipped.",
+        "Markdown links and paths in backticks are resolved from the instruction file, the nearest "
+        "project directory and the repository root. Code blocks, URLs, absolute paths, globs and "
+        "generated directories such as node_modules are skipped. Each missing path is reported once "
+        "per file.",
     ),
     "S002": Rule(
         "warning",

@@ -10,6 +10,7 @@ import tomllib
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, date, datetime
+from itertools import takewhile
 from pathlib import Path
 
 from agents_md_lint import TOOL_NAME
@@ -25,6 +26,16 @@ from agents_md_lint.catalog import (
     Text,
     render,
     validate_lang,
+)
+from agents_md_lint.testing import (
+    CODE_SPAN,
+    EMPHASIS,
+    RUNNERS,
+    SCRIPT,
+    UNKNOWN,
+    calls,
+    find_commands,
+    parse_tool,
 )
 
 Emit = Callable[[str, Path, int, dict[str, object], Severity | None], None]
@@ -65,7 +76,76 @@ LOCKS = {
     "Pipfile.lock": "pip",
 }
 DISABLE_COMMENT = f"{TOOL_NAME}-disable-next-line"
-COMMAND = re.compile(r"\b(npm run|pnpm(?: run)?|yarn(?: run)?|uv run|make|just)\s+([\w:.-]+)")
+# 英文中の make sure や just a と区別するため、コマンドの先頭に書かれたものだけを対象にする。
+# 続きが / や = の場合は、ターゲット名ではなくパスや変数なので対象にしない。
+COMMAND = re.compile(
+    r"(?:^|&&|\|\||[;|(])\s*(?:\$\s+)?(?:\w+=\S*\s+)*"
+    r"(npm run|pnpm(?: run)?|yarn(?: run)?|uv run|make|just)\s+(\w[\w:.-]*+)(?![/=*@<{$])"
+)
+# pnpm と yarn の組み込みコマンド。package.json の scripts にないのが正常。
+BUILTIN_COMMANDS = re.compile(
+    r"add|audit|bin|cache|config|create|dedupe|deploy|dlx|doctor|env|exec|fetch|global|help|import|"
+    r"info|init|install|i|link|list|login|ls|node|outdated|pack|patch|prune|publish|rebuild|"
+    r"remove|rm|root|run|self-update|set|setup|store|unlink|up|update|upgrade|version|view|why|"
+    r"workspaces?"
+)
+# 否定された語は指定とみなさない。C001 の判定には使わない。
+NEGATIVE = re.compile(
+    r"禁止|never|do not|must not|\b(?:don|doesn|mustn|shouldn|can)['’]t\b|\bshould not\b|"
+    r"\bcannot\b|\bavoid\b|\bno longer\b",
+    re.IGNORECASE,
+)
+# 「Use pnpm, not npm」の not 以降のように、比較のために挙げられた語を取り除く。
+# `npm install` のように空白を含むコマンドは、バッククォートの範囲全体を1つと数える。
+_CONTRAST_ITEM = r"(?:`[^`]+`|[\w-]+)"
+CONTRAST = re.compile(
+    r"\b(?:not|instead of|rather than|over)\s+(?:using\s+|use\s+)?"
+    rf"{_CONTRAST_ITEM}(?:(?:\s*,\s*(?:or\s+|and\s+)?|\s+or\s+|\s+and\s+){_CONTRAST_ITEM})*|"
+    r"(?:`[^`]+`|(?<![\w-])[\w-]+)\s*(?:ではなく|でなく|じゃなく|の代わりに)",
+    re.IGNORECASE | re.ASCII,
+)
+# 「pnpm or yarn」「npm、yarn、または pnpm」のように、選択肢として並べられたマネージャ。
+_MANAGER = rf"(?:{'|'.join(MANAGERS)})"
+_CHOICE_ITEM = (
+    rf"(?:`{_MANAGER}(?:\s[^`]*)?`|(?<![\w-]){_MANAGER}(?![\w-]))(?:\s*\((?!or\b)[^()`]*\))?"
+)
+MANAGER_NAME = re.compile(rf"(?<![\w-]){_MANAGER}(?![\w-])", re.IGNORECASE | re.ASCII)
+# 空白の並びを2か所で分け合うと処理時間が急に増えるため、先に読む側を possessive にする。
+CHOICE = re.compile(
+    rf"{_CHOICE_ITEM}(?:\s*+\(?(?:,?\s*(?:\bor\b\s*+(?:[\w']+,?\s++){{0,3}}?|\b(?:and/or|and)\b)|"
+    rf"[,、・/|&]|、?(?:または|もしくは|あるいは|[かやと]))\s*{_CHOICE_ITEM}(?!\s+(?:is|are)\b))+|"
+    rf"{_CHOICE_ITEM}\s*+,?\s*(?:\bor|または|もしくは)\s*$",
+    re.IGNORECASE | re.ASCII,
+)
+FILE_NAME = re.compile(
+    r".+\.(?:c|cc|cfg|cjs|conf|cpp|cs|css|csv|cts|go|h|hpp|html|ini|ipynb|java|js|json|jsonc|jsonl|"
+    r"jsx|kt|less|lock|lua|md|mdc|mdx|mjs|mts|php|pl|proto|ps1|py|pyi|rb|rs|rst|sass|scala|scss|sh|"
+    r"sql|svelte|svg|swift|toml|ts|tsx|txt|vue|xml|yaml|yml|zig)"
+)
+# ファイル名と同じ形の、製品名・API・型名・拡張子。/ を含まない場合だけ除く。
+NOT_FILE = re.compile(
+    r"[A-Z]\w*\.js|"
+    r"(?:alpine|angular|backbone|chart|d3|discord|ember|express|moment|next|node|nuxt|p5|react|"
+    r"solid|three|vue)\.js|"
+    r"(?:c|ctx|req|request|res|resp|response)\.json|(?:history|router)\.go|(?:e|event)\.ts|"
+    r"\.(?:d|e2e|module|spec|stories|test)\.\w+|.+\.[a-z]"
+)
+# テストの道具のうち、定義の中で別の道具を呼び出せるもの。
+TEST_DEFINITIONS = {
+    "just": "justfile",
+    "make": "Makefile",
+    "nox": "noxfile.py",
+    "tox": "tox.ini",
+}
+# 定義のファイルを読む上限。巨大なファイルで検査が止まるのを防ぐ。
+MAX_DEFINITION_BYTES = 256 * 1024
+COMMENT_LINE = re.compile(r"^[ \t]*#.*$", re.MULTILINE)
+# 取得した直後のリポジトリにないのが正常なディレクトリ。名前だけで生成物だとわかる。
+GENERATED_DIRS = (DEFAULT_EXCLUDES - {"build"}) | {".next"}
+# ソースの置き場所にも使われる名前。先頭にあり、実在しない場合だけ生成物とみなす。
+OUTPUT_DIRS = {"build", "coverage", "out", "target"}
+# CommonMark のフェンス。引用と箇条書きの中にも書ける。
+FENCE = re.compile(r"\s*(?:>\s*)*(?:(?:[-*+]|\d+[.)])\s+)*(`{3,}+(?!.*`)|~{3,})(.*)")
 
 
 @dataclass(frozen=True)
@@ -116,6 +196,8 @@ class Instruction:
     kind: str
     subject: str
     value: str
+    # テストの実行方法だと文中に書かれているか。コマンドの形だけから判断した場合は False。
+    explicit: bool = True
 
 
 def read_mapping(path: Path) -> dict[str, object]:
@@ -169,9 +251,18 @@ def context_dir(path: Path, root: Path) -> Path:
 
 def command_exists(base: Path, manager: str, target: str) -> bool:
     if manager.startswith(("npm", "pnpm", "yarn")):
-        scripts = read_mapping(base / "package.json").get("scripts", {})
-        return isinstance(scripts, dict) and target in scripts
+        package = read_mapping(base / "package.json")
+        scripts = package.get("scripts", {})
+        if isinstance(scripts, dict) and target in scripts:
+            return True
+        # pnpm と yarn は、run を省くと依存パッケージのコマンドも実行できる。
+        declared = (package.get(key) for key in ("dependencies", "devDependencies"))
+        return manager in ("pnpm", "yarn") and any(
+            isinstance(names, dict) and target in names for names in declared
+        )
     if manager == "uv run":
+        if target in ("python", "python3"):
+            return True
         data = read_mapping(base / "pyproject.toml")
         project = data.get("project", {})
         scripts = project.get("scripts", {}) if isinstance(project, dict) else {}
@@ -193,16 +284,61 @@ def command_exists(base: Path, manager: str, target: str) -> bool:
         )
     filename = "Makefile" if manager == "make" else "justfile"
     path = base / filename
-    return path.exists() and bool(
+    try:
+        if not path.is_file():
+            return False
+        definition = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return True  # 読めないだけでは、定義がないとは言い切れない。
+    return bool(
         re.search(
-            rf"^{re.escape(target)}(?:\s[^\n:]*)?\s*:(?!=)",
-            path.read_text(encoding="utf-8"),
+            rf"^(?:{re.escape(target)}(?:\s[^\n:]*)?\s*:(?!=)|alias\s+{re.escape(target)}\s*:=)",
+            definition,
             re.MULTILINE,
         )
     )
 
 
-def extract(path: Path, number: int, line: str) -> list[Instruction]:
+def _is_negative(line: str) -> bool:
+    return bool(NEGATIVE.search(EMPHASIS.sub("", line)))
+
+
+def _alternatives(line: str) -> set[str]:
+    """同じ系統のほかのマネージャと並べて書かれたマネージャ。どれを使ってもよい。"""
+    result: set[str] = set()
+    for choice in CHOICE.finditer(line):
+        names = {name.lower() for name in MANAGER_NAME.findall(choice[0])}
+        open_ended = len(names) == 1 and re.search(
+            r"(?:or|または|もしくは)\s*$", choice[0], re.IGNORECASE
+        )
+        result |= {
+            name
+            for name in names
+            if open_ended or sum(MANAGERS[other] == MANAGERS[name] for other in names) > 1
+        }
+    return result
+
+
+def _specified_managers(line: str) -> list[str]:
+    """使うように指定されたパッケージマネージャ。単なる言及は含めない。"""
+    line = CONTRAST.sub("", EMPHASIS.sub("", line))
+    alternatives = _alternatives(line)
+    return [
+        manager
+        for manager in MANAGERS
+        if manager not in alternatives
+        and re.search(
+            rf"(?i:\b(?:use|with|via|prefer))\s+`?{manager}`?(?=\s*(?:$|[.,;:()。、]|(?i:for|to|in|as|"
+            rf"only|when|workspaces?|and|or)\b))|(?<![\w-]){manager}`?\s*(?:を|で|に)|"
+            rf"`{manager}\s+(?:run|test|install|i|ci|add|remove|sync|exec)\b"
+            # 個人の環境に入れるだけの「npm install -g …」は、リポジトリの指定ではない。
+            r"(?![^`]*\s(?:-g|--global)\b)",
+            line,
+        )
+    ]
+
+
+def extract(path: Path, number: int, line: str, section: str = "") -> list[Instruction]:
     result = []
 
     def add(kind: str, subject: str, value: str) -> None:
@@ -212,13 +348,15 @@ def extract(path: Path, number: int, line: str) -> list[Instruction]:
     directive = bool(
         re.search(r"必ず|使用|使[うえ]|指定|実行|統一|always|must|use\b|run\b", line, re.IGNORECASE)
     )
-    negative = bool(re.search(r"禁止|never|do not|must not", line, re.IGNORECASE))
+    negative = _is_negative(line)
     if directive and not negative:
-        for manager, family in MANAGERS.items():
-            if re.search(rf"(?<![A-Za-z0-9_-]){manager}(?![A-Za-z0-9_-])", line):
-                add("manager", family, manager)
+        managers = _specified_managers(line)
+        for manager in managers:
+            # 同じ系統を1行に複数挙げた「npm または yarn」は、選択肢であり指定ではない。
+            if sum(MANAGERS[other] == MANAGERS[manager] for other in managers) == 1:
+                add("manager", MANAGERS[manager], manager)
     language = re.search(r"日本語で|英語で|\bin (Japanese|English)\b", line, re.IGNORECASE)
-    if language:
+    if language and not negative:
         subject_match = re.search(
             r"回答|コメント|ログ|ドキュメント|response|comments?|logs?|documentation",
             line,
@@ -239,11 +377,12 @@ def extract(path: Path, number: int, line: str) -> list[Instruction]:
             "ja" if re.search(r"日本語|Japanese", language[0], re.IGNORECASE) else "en",
         )
     if re.search(r"テスト|\btest", line, re.IGNORECASE) and directive and not negative:
-        for command in re.findall(r"`([^`]+)`", line):
-            add("test", "テスト", command.strip())
+        for scope, command, explicit in find_commands(line, section):
+            result.append(Instruction(path, number, "test", scope, command, explicit))
     required = re.search(r"(?:必ず\s*|(?:always|must)\s+)(.+?)[。.!]?$", line, re.IGNORECASE)
     forbidden = re.search(r"(?:never|do not|must not)\s+(.+?)[。.!]?$", line, re.IGNORECASE)
-    japanese = re.search(r"^\s*(?:[-*]\s*)?(.+?)\s*(?:は禁止|を禁止|禁止)[。.]?$", line)
+    # 前後の空白は下で取り除く。ここで読み飛ばすと、空白の長い行で処理時間が急に増える。
+    japanese = re.search(r"^(?:\s*+[-*])?(.+?)(?:は禁止|を禁止|禁止)[。.]?$", line)
     match = forbidden or japanese or required
     if match:
         subject = re.sub(r"[\s`。.!]+", "", match[1]).lower()
@@ -268,6 +407,7 @@ def lint(
     findings: list[tuple[tuple[str, ...], Finding]] = []
     instructions: list[Instruction] = []
     contents: dict[Path, list[str]] = {}
+    reported: set[tuple[Path, object]] = set()
 
     def emit(
         rule: str,
@@ -285,6 +425,12 @@ def lint(
             )
             if suppression and rule in re.split(r"[ ,]+", suppression[1].strip()):
                 return
+        if rule == "S001":
+            # 同じファイルの同じ参照は、最初の1件だけを指摘する。抑制した行は数えない。
+            occurrence = (path, values["reference"])
+            if occurrence in reported:
+                return
+            reported.add(occurrence)
         text = CATALOG[rule]
         finding = Finding(
             rule,
@@ -302,22 +448,28 @@ def lint(
         lines = path.read_text(encoding="utf-8").splitlines()
         contents[path] = lines
         base = context_dir(path, base_root)
+        roots = list(dict.fromkeys((path.parent, base, base_root)))
         _check_skill_frontmatter(path, lines, emit)
-        fenced = False
+        headings: list[str] = []
+        marker = ""  # 開いているフェンスの記号。閉じるには同じ記号が同じ数以上必要。
         tree_stack: list[tuple[int, str]] = []
         for number, line in enumerate(lines, 1):
-            if line.strip().startswith("```"):
-                fenced = not fenced
+            fence = FENCE.fullmatch(line)
+            if fence and (not marker or (fence[1].startswith(marker) and not fence[2].strip())):
+                marker = "" if marker else fence[1]
                 tree_stack = []
                 continue
+            fenced = bool(marker)
             if DISABLE_COMMENT in line:
                 continue
+            heading = re.match(r"(#{1,6})\s+(.*)", line)
+            if heading and not fenced:
+                headings = [*headings[: len(heading[1]) - 1], heading[2]]
             if not fenced:
-                instructions.extend(extract(path, number, line))
+                instructions.extend(extract(path, number, line, " ".join(headings)))
             _check_deprecated_terms(path, number, line, config.deprecated_terms, emit)
             _check_stale_dates(path, number, line, today, max_age_days, emit)
-            _check_commands(path, number, line, base, emit)
-            _check_references(path, number, line, base, emit)
+            _check_commands(path, number, line, fenced, base, emit)
             tree = re.match(r"^([ │]*)(?:├──|└──|\+--|\|--)\s+([\w.-]+)/", line)
             if tree:
                 depth = len(tree[1])
@@ -327,6 +479,7 @@ def lint(
                 tree_stack.append((depth, tree[2]))
                 _check_tree_directory(path, number, base, relative, emit)
             if not fenced:
+                _check_references(path, number, line, roots, emit)
                 _check_frameworks(path, number, line, base, emit)
     _check_cross_file(instructions, base_root, emit)
     findings.sort(key=lambda item: (item[1].file, item[1].line, item[1].rule_id, item[0]))
@@ -368,28 +521,53 @@ def _check_commands(
     path: Path,
     number: int,
     line: str,
+    fenced: bool,
     base: Path,
     emit: Emit,
 ) -> None:
     """コマンドの定義（S002）を検査する。"""
-    for match in COMMAND.finditer(line):
-        if not command_exists(base, match[1], match[2]):
-            emit("S002", path, number, {"command": match[0]}, None)
+    if fenced and line.lstrip().startswith("#"):  # シェルなどのコメント。実行されない。
+        return
+    for code in [line] if fenced else CODE_SPAN.findall(line):
+        if re.search(r"\bcd\s", code):  # 別のディレクトリの定義は確認できない。
+            continue
+        for match in COMMAND.finditer(code.strip()):
+            if match[1] in ("pnpm", "yarn") and BUILTIN_COMMANDS.fullmatch(match[2]):
+                continue
+            if not command_exists(base, match[1], match[2]):
+                emit("S002", path, number, {"command": f"{match[1]} {match[2]}"}, None)
+
+
+def _looks_like_path(text: str) -> bool:
+    """console.log・github.com・v2.1 などの、ファイル名ではない点つきの表記を除く。"""
+    if "/" not in text and NOT_FILE.fullmatch(text):
+        return False
+    return text.endswith("/") or FILE_NAME.fullmatch(text) is not None
+
+
+def _is_generated(reference: str, roots: list[Path]) -> bool:
+    """ビルドや依存の取得で作られる場所か。"""
+    parts = Path(reference).parts
+    return not GENERATED_DIRS.isdisjoint(parts) or (
+        bool(parts)
+        and parts[0] in OUTPUT_DIRS
+        and not any((root / parts[0]).is_dir() for root in roots)
+    )
 
 
 def _check_references(
     path: Path,
     number: int,
     line: str,
-    base: Path,
+    roots: list[Path],
     emit: Emit,
 ) -> None:
-    """参照パスの存在（S001）を検査する。"""
+    """参照パスの存在（S001）を検査する。roots のどれかにあればよい。"""
     paths = re.findall(r"\[[^\]]*\]\(([^)#]+)(?:#[^)]*)?\)", line)
     paths += [
         s
         for s in re.findall(r"`([^`]+)`", line)
-        if re.fullmatch(r"(?:\.{0,2}/)?[\w.@/-]+(?:\.[\w-]+|/)", s)
+        if re.fullmatch(r"(?:\.{0,2}/)?[\w.@/-]+(?:\.[\w-]+|/)", s) and _looks_like_path(s)
     ]
     for reference in dict.fromkeys(paths):
         if (
@@ -398,7 +576,9 @@ def _check_references(
             or any(c in reference for c in "*{}<>")
         ):
             continue
-        if not (path.parent / reference).exists() and not (base / reference).exists():
+        if not any((root / reference).exists() for root in roots) and not _is_generated(
+            reference, roots
+        ):
             emit("S001", path, number, {"reference": reference}, None)
 
 
@@ -430,9 +610,11 @@ def _check_frameworks(
         "Python": ("pyproject.toml", "setup.py", "requirements.txt"),
         "JavaScript": ("package.json",),
     }.items():
-        if re.search(
-            rf"(?<![A-Za-z0-9_-]){framework}(?![A-Za-z0-9_-])", line, re.IGNORECASE
-        ) and re.search(r"使用|使う|use\b|must", line, re.IGNORECASE):
+        if (
+            re.search(rf"(?<![A-Za-z0-9_-]){framework}(?![A-Za-z0-9_-])", line, re.IGNORECASE)
+            and re.search(r"使用|使う|use\b|must", line, re.IGNORECASE)
+            and not _is_negative(line)
+        ):
             present = any(
                 (base / marker).exists()
                 and (
@@ -452,12 +634,63 @@ def _display(instruction: Instruction) -> str | Text:
     return REQUIRED if instruction.value == "required" else FORBIDDEN
 
 
+def _test_definition(base: Path, base_root: Path, tool: str) -> str:
+    """別の道具を呼び出す入口（npm test や make test など）の定義。確認できなければ空文字を返す。"""
+    name, _, target = tool.partition(" ")
+    is_package = RUNNERS.get(name) == "script"
+    if is_package:
+        path = base / "package.json"
+    elif name in TEST_DEFINITIONS or SCRIPT.fullmatch(name):
+        path = base / TEST_DEFINITIONS.get(name, name)
+    else:  # pytest や cargo のような道具の名前は、ファイルの場所を表さない。
+        return ""
+    try:
+        # 他人の pull request に含まれるリンクで、検査対象の外を読まない。親ディレクトリも確認する。
+        if path.is_symlink() or not path.is_file() or not path.resolve().is_relative_to(base_root):
+            return ""
+        with path.open("rb") as stream:
+            text = stream.read(MAX_DEFINITION_BYTES).decode("utf-8", errors="replace")
+        if not is_package:
+            return COMMENT_LINE.sub("", text)
+        package = json.loads(text)
+        scripts = package.get("scripts") if isinstance(package, dict) else None
+        return str(scripts.get(target, "")) if isinstance(scripts, dict) else ""
+    except (OSError, ValueError, TypeError, RecursionError):
+        return ""
+
+
+def _is_same_test(
+    previous: Instruction,
+    current: Instruction,
+    base_root: Path,
+    definitions: dict[tuple[Path, str], str],
+) -> bool:
+    """2つのテストコマンドが両立するか。矛盾だと言い切れない場合も True を返す。"""
+    (first, first_role), (second, second_role) = map(parse_tool, (previous.value, current.value))
+    if first == second:
+        return True
+    if (first_role == UNKNOWN) != (second_role == UNKNOWN):
+        return True
+    replaceable = first_role != "" and first_role == second_role
+    if not (previous.explicit and current.explicit) and not replaceable:
+        return True
+    # npm test が内部で vitest を実行するなら、どちらの書き方でも同じ。
+    for path, tool, other in ((previous.path, first, second), (current.path, second, first)):
+        key = (context_dir(path, base_root), tool)
+        if key not in definitions:
+            definitions[key] = _test_definition(key[0], base_root, tool)
+        if calls(definitions[key], other):
+            return True
+    return False
+
+
 def _check_cross_file(
     instructions: list[Instruction],
     base_root: Path,
     emit: Emit,
 ) -> None:
     """ファイル横断の検査（D001、指示の衝突 C001〜C004）を行う。"""
+    definitions: dict[tuple[Path, str], str] = {}  # 組み合わせのたびに読み直さない。
     for index, current in enumerate(instructions):
         if current.kind == "manager":
             base = context_dir(current.path, base_root)
@@ -479,6 +712,8 @@ def _check_cross_file(
                 previous.kind,
                 previous.subject,
             ) or current.value == previous.value:
+                continue
+            if current.kind == "test" and _is_same_test(previous, current, base_root, definitions):
                 continue
             # 別々の SKILL は独立した作業指示として扱う。
             if current.path != previous.path and "SKILL.md" in {
@@ -526,9 +761,13 @@ def _check_skill_frontmatter(
                 match = re.match(r"^(name|description):\s*(.*?)\s*$", line)
                 if match:
                     value = match[2].strip("\"'")
-                    if value in ("|", ">", "|-", ">-"):
-                        following = lines[index:end]
-                        value = " ".join(s.strip() for s in following if s.startswith((" ", "\t")))
+                    # 値が空でも、次の行から字下げして書く形は YAML として正しい。
+                    if value in ("", "|", ">", "|-", ">-", "|+", ">+"):
+                        # 後ろにある別のキーの字下げ行を、長さに含めない。
+                        following = takewhile(
+                            lambda text: not text.strip() or text[0] in " \t", lines[index:end]
+                        )
+                        value = " ".join(text.strip() for text in following if text.strip())
                     metadata[match[1]] = value
                     if match[1] == "name" and value != path.parent.name:
                         emit("K002", path, index, {"name": value}, None)
